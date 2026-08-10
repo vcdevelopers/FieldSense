@@ -23,7 +23,7 @@ export function AdminEarningsDashboard() {
     };
 
     fetchData(); // Initial fetch
-    const interval = setInterval(fetchData, 5000); // Poll every 5 seconds
+    const interval = setInterval(fetchData, 60000); // Poll every 60 seconds
     
     return () => clearInterval(interval);
   }, []);

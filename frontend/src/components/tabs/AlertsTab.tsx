@@ -90,7 +90,7 @@ export function AlertsTab() {
 
   useEffect(() => {
     fetchAlerts();
-    const interval = setInterval(fetchAlerts, 30000); // auto-refresh every 30s
+    const interval = setInterval(fetchAlerts, 60000); // auto-refresh every 60s
     return () => clearInterval(interval);
   }, [fetchAlerts]);
 

@@ -1,5 +1,7 @@
 from rest_framework import serializers
-from .models import Category, UOM, Product, Location, Vendor, POSTerminal, POSAlert, ProductOrder
+from .models import (
+    Category, UOM, Product, Location, Vendor, POSTerminal, POSAlert, ProductOrder, StockLevel
+)
 
 class CategorySerializer(serializers.ModelSerializer):
     class Meta:
@@ -39,4 +41,9 @@ class POSAlertSerializer(serializers.ModelSerializer):
 class ProductOrderSerializer(serializers.ModelSerializer):
     class Meta:
         model = ProductOrder
+        fields = '__all__'
+
+class StockLevelSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = StockLevel
         fields = '__all__'

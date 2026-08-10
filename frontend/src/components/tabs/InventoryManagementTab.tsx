@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Package, FolderTree, Ruler, Warehouse, Users, Receipt, PackageOpen, AlertTriangle, ClipboardList, FileText, Monitor, BarChart3, Plus, Edit, Trash2, Eye, Download, User, Building2, Tag, DollarSign, Settings, MapPin, Phone, CreditCard, Calendar, Shield, Layers, Search, Filter, ShoppingCart, Truck, Camera, X } from "lucide-react";
+import { Package, FolderTree, Ruler, Warehouse, Users, Receipt, PackageOpen, AlertTriangle, ClipboardList, FileText, Monitor, BarChart3, Plus, Edit, Trash2, Eye, Download, User, Building2, Tag, DollarSign, Settings, MapPin, Phone, CreditCard, Calendar, Shield, Layers, Search, Filter, ShoppingCart, Truck, Camera, X, Activity } from "lucide-react";
 import POSDashboard from "@/components/pos/POSDashboard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -44,6 +44,7 @@ interface Category {
   type: "Physical" | "Service";
   description: string;
   status: "Active" | "Inactive";
+  brochure?: string;
   linkedProducts?: number; // For deletion prevention check
   createdAt?: string;
   updatedAt?: string;
@@ -262,6 +263,7 @@ const subModulesData: Record<string, any[]> = {
     { id: "opening-stock", label: "Opening Stock Setup", description: "Manage initial inventory levels", icon: PackageOpen },
     { id: "min-stock", label: "Stock Rules", description: "Minimum rules and alerts", icon: AlertTriangle },
     { id: "inventory-master", label: "Inventory Settings", description: "Global inventory preferences", icon: ClipboardList },
+    { id: "live-stock", label: "Live Stock Status", description: "Real-time stock levels across all locations", icon: Activity },
   ],
   "sales-billing": [
     { id: "order-management", label: "Order Management", description: "Manage sales orders", icon: ShoppingCart },
@@ -298,6 +300,35 @@ export default function InventoryManagementTab() {
   const [openingStocks, setOpeningStocks] = useState<OpeningStock[]>(sampleOpeningStocks);
   const [minStockRules, setMinStockRules] = useState<MinStockRule[]>(sampleMinStockRules);
   const [billingConfigs, setBillingConfigs] = useState<BillingConfig[]>(sampleBillingConfigs);
+  
+  const [liveStockLevels, setLiveStockLevels] = useState<any[]>([]);
+  const [loadingLiveStock, setLoadingLiveStock] = useState(false);
+
+  React.useEffect(() => {
+    if (activeModule === "live-stock") {
+      const fetchLiveStock = async () => {
+        setLoadingLiveStock(true);
+        try {
+          const res = await fetch(`/api/inventory/stock-levels/`, {
+            headers: {
+              'X-User-Id': sessionStorage.getItem("userId") || "",
+              'X-User-Role': sessionStorage.getItem("userRole") || "",
+              'X-Organization-Id': sessionStorage.getItem("organizationId") || ""
+            }
+          });
+          if (res.ok) {
+            const data = await res.json();
+            setLiveStockLevels(Array.isArray(data) ? data : (data.results ? data.results : []));
+          }
+        } catch (e) {
+          console.error(e);
+        } finally {
+          setLoadingLiveStock(false);
+        }
+      };
+      fetchLiveStock();
+    }
+  }, [activeModule]);
 
   // Form states for different modules
   const [productForm, setProductForm] = useState<Partial<Product>>({});
@@ -309,6 +340,7 @@ export default function InventoryManagementTab() {
   const [stockForm, setStockForm] = useState<Partial<OpeningStock>>({});
   const [ruleForm, setRuleForm] = useState<Partial<MinStockRule>>({});
   const [billingForm, setBillingForm] = useState<Partial<BillingConfig>>({});
+  const [liveStockForm, setLiveStockForm] = useState<{productId: string, vendorId: string, locationId: string, quantityToAdd: number}>({ productId: "", vendorId: "", locationId: "", quantityToAdd: 1 });
 
   // Settings states
   const [inventorySettings, setInventorySettings] = useState({
@@ -546,6 +578,7 @@ export default function InventoryManagementTab() {
     setStockForm({});
     setRuleForm({});
     setBillingForm({});
+    setLiveStockForm({ productId: "", vendorId: "", locationId: "", quantityToAdd: 1 });
     setFormErrors({});
   };
 
@@ -704,6 +737,7 @@ export default function InventoryManagementTab() {
             type: categoryForm.type || "Physical",
             description: categoryForm.description || "",
             status: categoryForm.status || "Active",
+            brochure: categoryForm.brochure,
             linkedProducts: 0,
             createdAt: categoryForm.createdAt || now,
             updatedAt: now,
@@ -1034,6 +1068,27 @@ export default function InventoryManagementTab() {
           setBillingConfigs(billingConfigs.map(b => b.id === selectedItem.id ? { ...b, ...billingForm, updatedAt: now } : b));
         }
         break;
+      case "live-stock":
+        try {
+          const res = await fetch(`/api/inventory/stock-levels/add_stock/`, {
+            method: 'POST',
+            headers: getHeaders(),
+            body: JSON.stringify(liveStockForm)
+          });
+          if (res.ok) {
+            toast.success(`Stock added successfully`);
+            setShowModal(false);
+            resetForms();
+            // Trigger refresh
+            setActiveModule("");
+            setTimeout(() => setActiveModule("live-stock"), 50);
+            return;
+          } else {
+            const err = await res.json();
+            toast.error(err.error || "Failed to add stock.");
+            return;
+          }
+        } catch { toast.error("Network error."); return; }
     }
     
     toast.success(`${modalMode === "add" ? "Added" : "Updated"} successfully`);
@@ -1345,32 +1400,30 @@ export default function InventoryManagementTab() {
 
   // Min Stock Rules columns - linked to Product and Location
   const minStockColumns: Column<MinStockRule>[] = [
-    { key: "id", header: "Rule ID", sortable: true },
-    { key: "product", header: "Product", sortable: true, render: (value: unknown) => (
-      <span className="text-sm font-medium">{getProductName(value as string)}</span>
-    )},
-    { key: "location", header: "Location", render: (value: unknown) => (
-      <span className="text-sm">{getLocationName(value as string)}</span>
-    )},
-    { key: "minQuantity", header: "Min Qty", render: (value: unknown) => (
-      <span className="font-mono text-red-600 dark:text-red-400">{(value as number)?.toLocaleString() || '0'}</span>
-    )},
-    { key: "maxQuantity", header: "Max Qty", render: (value: unknown) => (
-      <span className="font-mono text-green-600 dark:text-green-400">{(value as number)?.toLocaleString() || '0'}</span>
-    )},
-    { key: "reorderQuantity", header: "Reorder Qty", render: (value: unknown) => (
-      <span className="font-mono text-blue-600 dark:text-blue-400">{(value as number)?.toLocaleString() || '0'}</span>
-    )},
+    { key: "id", header: "Rule ID" },
+    { key: "product", header: "Product", render: (value: unknown) => getProductName(value as string) },
+    { key: "location", header: "Location", render: (value: unknown) => getLocationName(value as string) },
+    { key: "minQuantity", header: "Min Qty", render: (value: unknown) => <span className="text-red-500">{value as number}</span> },
+    { key: "maxQuantity", header: "Max Qty", render: (value: unknown) => <span className="text-emerald-500">{value as number}</span> },
+    { key: "reorderQuantity", header: "Reorder Qty", render: (value: unknown) => <span className="text-blue-500">{value as number}</span> },
     { key: "alertChannel", header: "Alert", render: (value: unknown) => (
-      <span className="px-2 py-0.5 rounded text-xs bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400">
+      <span className="px-2 py-1 rounded-md text-xs font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400">
         {value as string}
       </span>
     )},
     { key: "status", header: "Status", render: (value: unknown) => (
-      <span className={`px-2 py-1 rounded-full text-xs ${(value as string) === "Active" ? "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400" : "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400"}`}>
+      <span className={`px-2 py-1 rounded-md text-xs font-medium ${value === 'Active' ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' : 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400'}`}>
         {value as string}
       </span>
-    )},
+    )}
+  ];
+
+  const liveStockColumns: Column<any>[] = [
+    { key: "productId", header: "Product", render: (value: unknown) => getProductName(value as string) },
+    { key: "vendorId", header: "Vendor", render: (value: unknown) => value ? vendors.find(v => v.id === value)?.name : "Direct Corporate Fulfillment" },
+    { key: "locationId", header: "Warehouse", render: (value: unknown) => getLocationName(value as string) },
+    { key: "quantityAvailable", header: "Available Qty", render: (value: unknown) => <span className="font-bold text-emerald-600 dark:text-emerald-400">{value as number}</span> },
+    { key: "quantityReserved", header: "Reserved Qty", render: (value: unknown) => <span className="font-bold text-amber-600 dark:text-amber-400">{value as number}</span> },
   ];
 
   // Billing Config columns
@@ -1439,8 +1492,8 @@ export default function InventoryManagementTab() {
                 <div className="relative w-24 h-24 rounded-lg overflow-hidden border">
                   <img src={productForm.productImage} alt="Product" className="w-full h-full object-cover" />
                   {modalMode !== "view" && (
-                    <button 
-                      onClick={() => setProductForm({ ...productForm, productImage: undefined })}
+                    <button
+                      onClick={() => setProductForm(prev => ({ ...prev, productImage: undefined }))}
                       className="absolute top-1 right-1 bg-white/80 rounded-full p-1 hover:bg-white transition-colors"
                     >
                       <X className="w-3 h-3 text-red-500" />
@@ -1460,13 +1513,9 @@ export default function InventoryManagementTab() {
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (file) {
-                        if (file.size > 5 * 1024 * 1024) {
-                          toast.error("Image size must be less than 5MB");
-                          return;
-                        }
                         const reader = new FileReader();
                         reader.onloadend = () => {
-                          setProductForm({ ...productForm, productImage: reader.result as string });
+                          setProductForm(prev => ({ ...prev, productImage: reader.result as string }));
                         };
                         reader.readAsDataURL(file);
                       }
@@ -1485,7 +1534,7 @@ export default function InventoryManagementTab() {
                 <div className="flex items-center gap-2">
                   <span className="text-sm text-green-600 font-medium">Brochure Uploaded</span>
                   {modalMode !== "view" && (
-                    <Button variant="ghost" size="sm" onClick={() => setProductForm({ ...productForm, brochure: undefined })} className="text-destructive h-8 px-2">
+                    <Button variant="ghost" size="sm" onClick={() => setProductForm(prev => ({ ...prev, brochure: undefined }))} className="text-destructive h-8 px-2">
                       Remove
                     </Button>
                   )}
@@ -1501,7 +1550,7 @@ export default function InventoryManagementTab() {
                       if (file) {
                         const reader = new FileReader();
                         reader.onloadend = () => {
-                          setProductForm({ ...productForm, brochure: reader.result as string });
+                          setProductForm(prev => ({ ...prev, brochure: reader.result as string }));
                         };
                         reader.readAsDataURL(file);
                       }
@@ -1850,6 +1899,47 @@ export default function InventoryManagementTab() {
             className="min-h-[100px]"
           />
           <p className="text-xs text-muted-foreground">Optional description for internal reference</p>
+        </div>
+        <div className="space-y-2 mt-4">
+          <Label>Category Brochure (PDF)</Label>
+          <div className="flex items-center gap-4">
+            {categoryForm.brochure ? (
+              <div className="flex items-center gap-2 bg-muted/30 p-2 rounded-lg border flex-1">
+                <FileText className="w-5 h-5 text-blue-500" />
+                <span className="text-sm truncate">Brochure Attached</span>
+                {modalMode !== "view" && (
+                  <button
+                    onClick={() => setCategoryForm({ ...categoryForm, brochure: undefined })}
+                    className="ml-auto text-destructive hover:bg-destructive/10 p-1 rounded transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="text-sm text-muted-foreground flex-1 p-2 bg-muted/10 rounded border border-dashed text-center">
+                No brochure attached
+              </div>
+            )}
+            {modalMode !== "view" && (
+              <Input 
+                type="file" 
+                accept=".pdf"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    const reader = new FileReader();
+                    reader.onloadend = () => {
+                      setCategoryForm(prev => ({ ...prev, brochure: reader.result as string }));
+                    };
+                    reader.readAsDataURL(file);
+                  }
+                }}
+                className="max-w-[250px] cursor-pointer"
+              />
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">Upload category brochure (PDF only)</p>
         </div>
       </div>
 
@@ -2897,7 +2987,7 @@ export default function InventoryManagementTab() {
             <Switch 
               checked={stockForm.locked || false} 
               onCheckedChange={(v) => setStockForm({ ...stockForm, locked: v })} 
-              disabled={modalMode === "view" || (modalMode === "edit" && stockForm.locked)} 
+              disabled={modalMode === "view"} 
             />
           </div>
         </div>
@@ -2910,7 +3000,7 @@ export default function InventoryManagementTab() {
             <span className="text-sm font-medium">Entry Locked</span>
           </div>
           <p className="text-xs text-amber-600 dark:text-amber-500 mt-1">
-            This opening stock entry is locked for audit safety and cannot be modified.
+            This opening stock entry is locked. You must unlock it using the switch above before you can modify it.
           </p>
         </div>
       )}
@@ -3939,6 +4029,60 @@ export default function InventoryManagementTab() {
     </div>
   );
 
+  const renderAddStockForm = () => (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 gap-6">
+        <div className="space-y-2">
+          <Label>Product <span className="text-red-500">*</span></Label>
+          <Select value={liveStockForm.productId} onValueChange={(v) => setLiveStockForm({ ...liveStockForm, productId: v })}>
+            <SelectTrigger><SelectValue placeholder="Select Product" /></SelectTrigger>
+            <SelectContent>
+              {products.map(p => (
+                <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-2">
+          <Label>Vendor (Optional)</Label>
+          <Select value={liveStockForm.vendorId} onValueChange={(v) => setLiveStockForm({ ...liveStockForm, vendorId: v })}>
+            <SelectTrigger><SelectValue placeholder="Direct Corporate Fulfillment (Default)" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">Direct Corporate Fulfillment</SelectItem>
+              {vendors.map(v => (
+                <SelectItem key={v.id} value={v.id}>{v.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-2">
+          <Label>Warehouse / Location <span className="text-red-500">*</span></Label>
+          <Select value={liveStockForm.locationId} onValueChange={(v) => setLiveStockForm({ ...liveStockForm, locationId: v })}>
+            <SelectTrigger><SelectValue placeholder="Select Location" /></SelectTrigger>
+            <SelectContent>
+              {locations.map(l => (
+                <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-2">
+          <Label>Quantity to Add <span className="text-red-500">*</span></Label>
+          <Input 
+            type="number" 
+            min="1"
+            value={liveStockForm.quantityToAdd || ''} 
+            onChange={(e) => setLiveStockForm({ ...liveStockForm, quantityToAdd: parseInt(e.target.value) || 0 })}
+            placeholder="Enter quantity to inward"
+          />
+        </div>
+      </div>
+    </div>
+  );
+
   const getModalTitle = () => {
     const currentModule = activeModule;
     const moduleLabels: Record<string, string> = {
@@ -3951,6 +4095,7 @@ export default function InventoryManagementTab() {
       "opening-stock": "Opening Stock",
       "min-stock": "Minimum Stock Rule",
       "billing": "Billing Config",
+      "live-stock": "Live Stock"
     };
     const action = modalMode === "add" ? "Add" : modalMode === "edit" ? "Edit" : "View";
     return `${action} ${moduleLabels[currentModule] || ""}`;
@@ -3977,6 +4122,8 @@ export default function InventoryManagementTab() {
         return renderMinStockRuleForm();
       case "billing":
         return renderBillingForm();
+      case "live-stock":
+        return renderAddStockForm();
       default:
         return null;
     }
@@ -4092,8 +4239,25 @@ export default function InventoryManagementTab() {
             showExport={canExport}
           />
         );
+      case "live-stock":
+        return (
+          <DataTable 
+            data={liveStockLevels} 
+            columns={liveStockColumns} 
+            searchPlaceholder="Search live stock..."
+            showExport={canExport}
+            onView={undefined}
+            onEdit={undefined}
+            onDelete={undefined}
+          />
+        );
       default:
-        return null;
+        return (
+          <div className="flex flex-col items-center justify-center py-20 text-muted-foreground border-2 border-dashed rounded-xl">
+            <Monitor className="w-12 h-12 mb-4 text-muted-foreground/50" />
+            <p>Select a module from the menu above</p>
+          </div>
+        );
     }
   };
 

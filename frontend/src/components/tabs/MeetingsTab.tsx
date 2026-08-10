@@ -306,7 +306,7 @@ export function MeetingsTab() {
     fetchMeetings();
     const intervalId = setInterval(() => {
       fetchMeetings();
-    }, 5000); // Auto-refresh every 5 seconds
+    }, 60000); // Auto-refresh every 60 seconds
 
     return () => clearInterval(intervalId);
   }, []);
@@ -974,6 +974,10 @@ export function MeetingsTab() {
                         if (dist) total += parseFloat(dist);
                       }
                     }
+                    
+                    if (m.calculatedDistanceKms) {
+                      total += parseFloat(m.calculatedDistanceKms as any);
+                    }
                   });
                 });
                 return total > 0 ? total.toFixed(2) + " km" : "0 km";
@@ -1024,13 +1028,17 @@ export function MeetingsTab() {
                     <div className="flex items-center gap-1.5">
                       <Badge
                         variant="outline"
-                        className={`text-[10px] h-5 px-2 font-semibold border-0 shadow-none rounded capitalize ${meeting.status === "completed" ? "bg-emerald-100 text-emerald-700" :
-                          meeting.status === "cancelled" ? "bg-red-100 text-red-700" :
-                            meeting.status === "in-progress" ? "bg-blue-100 text-blue-700" :
-                              "bg-amber-100 text-amber-700"
-                          }`}
+                        className={`text-[10px] h-5 px-2 font-semibold border-0 shadow-none rounded capitalize ${
+                          meeting.status === "completed" 
+                            ? (meeting.momData && meeting.momData.agenda ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700")
+                            : meeting.status === "cancelled" 
+                              ? "bg-red-100 text-red-700" 
+                              : meeting.status === "in-progress" 
+                                ? "bg-blue-100 text-blue-700" 
+                                : "bg-slate-100 text-slate-700"
+                        }`}
                       >
-                        {meeting.status}
+                        {meeting.status === "completed" && (!meeting.momData || !meeting.momData.agenda) ? "MOM Pending" : meeting.status}
                       </Badge>
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
@@ -1401,15 +1409,30 @@ export function MeetingsTab() {
                             {(meeting.calculatedDistanceKms !== undefined && meeting.calculatedDistanceKms !== null) && (
                               <div className="flex flex-col">
                                 <span className="text-slate-400 font-semibold uppercase">Distance</span>
-                                <span className="font-bold text-green-700">{meeting.calculatedDistanceKms.toFixed(2)} km</span>
+                                <span className="font-bold text-green-700">
+                                  {meeting.calculatedDistanceKms > 0 
+                                    ? meeting.calculatedDistanceKms.toFixed(2)
+                                    : (getMeetingDistance(meeting)?.split(' ')[0] || "0.00")} km
+                                </span>
+                              </div>
+                            )}
+                            {/* Fallback if calculatedDistanceKms is entirely missing (legacy meetings) */}
+                            {(meeting.calculatedDistanceKms === undefined || meeting.calculatedDistanceKms === null) && getMeetingDistance(meeting) && (
+                              <div className="flex flex-col">
+                                <span className="text-slate-400 font-semibold uppercase">Distance</span>
+                                <span className="font-bold text-green-700">
+                                  {getMeetingDistance(meeting)?.split(' ')[0]} km
+                                </span>
                               </div>
                             )}
                           </div>
                           
-                          {/* Fallback to old distance function if calculatedDistanceKms is missing but there's a route */}
-                          {(!meeting.calculatedDistanceKms && getMeetingDistance(meeting)) && (
-                             <span className="text-[10px] font-bold text-green-700 mt-1">
-                               {getMeetingDistance(meeting)}
+                          {/* Route description */}
+                          {getMeetingDistance(meeting) && (
+                             <span className="text-[10px] font-medium text-green-700 mt-1 opacity-90">
+                               {getMeetingDistance(meeting)?.includes('km ') 
+                                 ? getMeetingDistance(meeting)?.split('km ')[1] 
+                                 : getMeetingDistance(meeting)}
                              </span>
                           )}
                         </div>
@@ -1419,8 +1442,12 @@ export function MeetingsTab() {
                       {meeting.status === 'completed' && (
                         <div className="mt-4">
                           {meeting.momData ? (
-                            <div className="bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden">
-                              <div
+                            <div className="flex flex-col gap-2">
+                              <div className="text-[11px] font-bold text-emerald-600 bg-emerald-50 p-2 rounded border border-emerald-100 flex items-center gap-1.5">
+                                <CheckCircle2 className="w-3.5 h-3.5" /> MOM IS COMPLETED
+                              </div>
+                              <div className="bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden">
+                                <div
                                 className="bg-slate-50 border-b border-slate-100 px-3 py-2 flex items-center justify-between cursor-pointer hover:bg-slate-100 transition-colors"
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -1569,19 +1596,23 @@ export function MeetingsTab() {
                                 </div>
                               )}
                             </div>
+                          </div>
                           ) : (
                             !isAdmin && (
-                              <div className="pt-2">
+                              <div className="pt-2 flex flex-col gap-2">
+                                <div className="text-[11px] font-bold text-amber-600 bg-amber-50 p-2 rounded border border-amber-100 flex items-center gap-1.5">
+                                  <Clock className="w-3.5 h-3.5" /> MOM IS PENDING
+                                </div>
                                 <Button
                                   variant="outline"
                                   size="sm"
-                                  className="w-full text-xs h-9 border-primary/20 bg-primary/5 hover:bg-primary/10 text-primary transition-colors"
+                                  className="w-full text-[11px] h-8 border-primary/20 bg-primary/5 hover:bg-primary/10 text-primary transition-colors"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     openMomModal(meeting.id);
                                   }}
                                 >
-                                  <FileText className="w-3.5 h-3.5 mr-2" /> Complete Minutes of Meeting
+                                  <FileText className="w-3.5 h-3.5 mr-1.5" /> Fill MOM Now
                                 </Button>
                               </div>
                             )
@@ -1644,18 +1675,6 @@ export function MeetingsTab() {
               </div>
             </div>
 
-            <div className="flex flex-col">
-              <Label className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Checklist</Label>
-              <Select value={formData.checklist} onValueChange={v => setFormData({ ...formData, checklist: v })}>
-                <SelectTrigger className="rounded-full h-12 px-5 border-slate-200 bg-white text-[15px]"><SelectValue placeholder="Select Checklist" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="initial-discussion">Initial Discussion</SelectItem>
-                  <SelectItem value="requirements-gathering">Requirements Gathering</SelectItem>
-                  <SelectItem value="proposal-presentation">Proposal Presentation</SelectItem>
-                  <SelectItem value="closing">Closing</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
 
             <div className="flex flex-col">
               <Label className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Date & Time</Label>
@@ -2003,7 +2022,9 @@ export function MeetingsTab() {
             </div>
           </div>
           <DialogFooter className="flex-col sm:flex-row gap-2">
-            <Button variant="outline" onClick={() => setMomModalOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={() => setMomModalOpen(false)}>
+              <Clock className="w-3.5 h-3.5 mr-2" /> Fill Later
+            </Button>
             <Button onClick={submitMomForm} disabled={isSubmittingMom || !momFormData.agenda.trim()} className="bg-blue-600 hover:bg-blue-700">
               {isSubmittingMom ? "Submitting..." : "Submit MOM"}
             </Button>

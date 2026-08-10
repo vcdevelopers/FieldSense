@@ -17,7 +17,7 @@ export function RegularizationAdminTab() {
     fetchRequests(true);
     const intervalId = setInterval(() => {
       fetchRequests(false);
-    }, 5000); // Auto-refresh every 5 seconds
+    }, 60000); // Auto-refresh every 60 seconds
     
     return () => clearInterval(intervalId);
   }, []);

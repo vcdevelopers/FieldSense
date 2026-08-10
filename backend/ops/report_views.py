@@ -285,7 +285,6 @@ class ReportAPIView(APIView):
                     data.append({
                         "date": date_str,
                         "time": m_time,
-                        "employee": emp.fullName,
                         "meetingName": meeting_name,
                         "station": station,
                         "mode": mode,

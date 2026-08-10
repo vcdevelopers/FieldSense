@@ -135,7 +135,7 @@ export function NotificationBell({ onNotificationClick, isMuted, onToggleMute }:
 
   useEffect(() => {
     fetchAlerts();
-    const interval = setInterval(fetchAlerts, 5000);
+    const interval = setInterval(fetchAlerts, 60000);
     return () => clearInterval(interval);
   }, []);
 

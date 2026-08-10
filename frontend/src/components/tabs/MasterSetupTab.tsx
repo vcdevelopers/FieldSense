@@ -2749,53 +2749,7 @@ export function MasterSetupTab({ defaultMaster = "employees", isTeamManagementVi
               </div>
             </div>
 
-            {/* Expense & Travel Settings Section */}
-            <div>
-              <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
-                <Navigation className="w-5 h-5 text-primary" />
-                Expense & Travel Settings
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                <div className="space-y-2">
-                  <Label>Vehicle Type</Label>
-                  <Select
-                    value={employeeForm.vehicleType || "None"}
-                    onValueChange={(value) => setEmployeeForm({ ...employeeForm, vehicleType: value as "Bike" | "Car" | "None" })}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="None">None</SelectItem>
-                      <SelectItem value="Bike">Bike</SelectItem>
-                      <SelectItem value="Car">Car</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-2">
-                  <Label>Rate per KM (₹)</Label>
-                  <Input
-                    type="number"
-                    min="0"
-                    step="0.1"
-                    value={employeeForm.perKmRate || ""}
-                    onChange={(e) => setEmployeeForm({ ...employeeForm, perKmRate: parseFloat(e.target.value) || 0 })}
-                    placeholder="e.g. 3.5"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label>Daily Allowance (₹)</Label>
-                  <Input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={employeeForm.dailyAllowance || ""}
-                    onChange={(e) => setEmployeeForm({ ...employeeForm, dailyAllowance: parseFloat(e.target.value) || 0 })}
-                    placeholder="e.g. 220"
-                  />
-                </div>
-              </div>
-            </div>
+
 
             {/* Tracking Control Section */}
             <div>

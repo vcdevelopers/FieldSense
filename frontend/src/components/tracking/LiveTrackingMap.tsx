@@ -1100,7 +1100,8 @@ export function LiveTrackingMap() {
              proofUrl: photoBase64 || undefined,
              distance: formData.distance,
              fuelExpense: formData.fuelCost,
-             foodExpense: formData.foodCost
+             foodExpense: formData.foodCost,
+             expenseStatus: 'approved'
            })
         });
       }
@@ -1436,8 +1437,8 @@ export function LiveTrackingMap() {
     // Set distance to 0 at the start of the trip (accumulates based on meter photos)
     setDistance(0);
     setCurrentPathIndex(0);
-    setIsNearDestination(false);
-    setArrivedSite(null);
+    setIsNearDestination(destinations.length > 0);
+    setArrivedSite(destinations.length > 0 ? destinations[0] : null);
     setVisitedSites([]);
     setActiveSite(null);
     setActiveMeetingId(null);

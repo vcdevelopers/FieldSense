@@ -12,6 +12,7 @@ class Category(models.Model):
     STATUS_CHOICES = (('Active', 'Active'), ('Inactive', 'Inactive'))
     status = models.CharField(max_length=50, choices=STATUS_CHOICES, default='Active')
     linkedProducts = models.IntegerField(default=0)
+    brochure = models.TextField(blank=True, null=True)
     createdAt = models.DateTimeField(auto_now_add=True)
     updatedAt = models.DateTimeField(auto_now=True)
 
@@ -153,3 +154,16 @@ class ProductOrder(models.Model):
 
     def __str__(self):
         return f'Order {self.id} by {self.employeeId}'
+
+class StockLevel(models.Model):
+    id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
+    organization = models.ForeignKey('core.Organization', on_delete=models.CASCADE, null=True, blank=True)
+    productId = models.CharField(max_length=50) # Link to Product ID
+    locationId = models.CharField(max_length=50, blank=True, null=True) # Link to Location ID (Warehouse)
+    vendorId = models.CharField(max_length=50, blank=True, null=True) # Link to Vendor ID (if vendor holds stock)
+    quantityAvailable = models.IntegerField(default=0)
+    quantityReserved = models.IntegerField(default=0)
+    lastUpdated = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f'Stock for Product {self.productId} - Avail: {self.quantityAvailable}'

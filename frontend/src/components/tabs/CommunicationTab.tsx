@@ -119,7 +119,7 @@ export function CommunicationTab() {
   useEffect(() => {
     if (activeSubTab === 'chat') {
       fetchMessages();
-      const interval = setInterval(fetchMessages, 3000);
+      const interval = setInterval(fetchMessages, 60000);
       return () => clearInterval(interval);
     } else {
       fetchMeetings();

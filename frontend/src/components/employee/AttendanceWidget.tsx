@@ -68,7 +68,7 @@ const WorkTimer = ({ checkInTime, checkOutTime }: { checkInTime?: string | null,
 };
 
 export function AttendanceWidget() {
-  const { employees, attendanceEntries, setAttendanceEntries, trackingEntries, setTrackingEntries } = useMasterData();
+  const { employees, attendanceEntries, setAttendanceEntries, trackingEntries, setTrackingEntries, isLoading } = useMasterData();
   const userId = sessionStorage.getItem("userId") || "";
   const employeeId = sessionStorage.getItem("employeeId") || "";
   
@@ -136,6 +136,21 @@ export function AttendanceWidget() {
   // Only show if attendance is required
   if (!currentEmployee?.attendanceRequired) {
     return null;
+  }
+
+  if (isLoading) {
+    return (
+      <div className="bg-card/60 backdrop-blur-md border border-border/50 rounded-2xl p-6 flex flex-col md:flex-row items-center justify-between gap-4 animate-pulse">
+        <div className="flex items-center gap-4">
+          <div className="w-12 h-12 rounded-xl bg-muted flex items-center justify-center"></div>
+          <div className="space-y-2">
+            <div className="h-5 bg-muted rounded w-32"></div>
+            <div className="h-4 bg-muted rounded w-48"></div>
+          </div>
+        </div>
+        <div className="h-10 bg-muted rounded-md w-full md:w-32 mt-4 md:mt-0"></div>
+      </div>
+    );
   }
 
   const startCamera = async () => {

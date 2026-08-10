@@ -343,7 +343,7 @@ export function TopNavigation({
     };
 
     checkNewMessages();
-    const int = setInterval(checkNewMessages, 5000);
+    const int = setInterval(checkNewMessages, 60000);
     return () => clearInterval(int);
   }, [userId, getEmployeeNameById, onTabChange]);
 
@@ -387,7 +387,7 @@ export function TopNavigation({
     };
 
     checkNewMeetings();
-    const int = setInterval(checkNewMeetings, 10000);
+    const int = setInterval(checkNewMeetings, 60000);
     return () => clearInterval(int);
   }, [userId, onTabChange]);
 
@@ -431,7 +431,7 @@ export function TopNavigation({
     };
 
     checkNewAlerts();
-    const int = setInterval(checkNewAlerts, 10000);
+    const int = setInterval(checkNewAlerts, 60000);
     return () => clearInterval(int);
   }, [userId]);
 

@@ -490,6 +490,8 @@ interface MasterDataContextType {
   activeVendors: Vendor[];
   unresolvedAlerts: Alert[];
   salesEmployees: Employee[];
+
+  isLoading: boolean;
 }
 
 const MasterDataContext = createContext<MasterDataContextType | undefined>(undefined);
@@ -602,6 +604,8 @@ export function MasterDataProvider({ children }: { children: ReactNode }) {
       if (Array.isArray(teData)) setTrackingEntries(teData);
       if (Array.isArray(etData)) setEmployeeTasks(etData);
       if (Array.isArray(regData)) setRegularizationRequests(regData);
+    }).finally(() => {
+      setIsLoading(false);
     });
 
     // Auto-refresh for live tracking and attendance data every 10 seconds
@@ -615,7 +619,7 @@ export function MasterDataProvider({ children }: { children: ReactNode }) {
         if (Array.isArray(teData)) setTrackingEntries(teData);
         if (Array.isArray(regData)) setRegularizationRequests(regData);
       });
-    }, 10000);
+    }, 60000);
 
     return () => clearInterval(intervalId);
   }, []);
@@ -647,6 +651,7 @@ export function MasterDataProvider({ children }: { children: ReactNode }) {
   const [trackingEntries, setTrackingEntries] = useState<TrackingEntry[]>([]);
   const [employeeTasks, setEmployeeTasks] = useState<EmployeeTask[]>([]);
   const [regularizationRequests, setRegularizationRequests] = useState<RegularizationRequest[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
 
   // Core helper functions
   const getRoleNameById = useCallback((roleId: string) => getRoleName(roleId, roles), [roles]);
@@ -817,6 +822,7 @@ export function MasterDataProvider({ children }: { children: ReactNode }) {
     activeVendors,
     unresolvedAlerts,
     salesEmployees,
+    isLoading,
   };
 
   return (

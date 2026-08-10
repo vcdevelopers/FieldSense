@@ -224,7 +224,7 @@ export const ReportsTab = () => {
         tTotal += Number(row.total) || 0;
       });
       totalRow = [
-        "", "", "", "", "Grand Total:", "", "",
+        "", "", "", "Grand Total:", "", "",
         tKms.toFixed(2), tFuel.toFixed(2), tDaily.toFixed(2),
         tLocal.toFixed(2), tHotel.toFixed(2), tOther.toFixed(2), tTotal.toFixed(2)
       ];
@@ -238,20 +238,52 @@ export const ReportsTab = () => {
         const emp = employees.find(e => e.id === selectedEmployee) || employees.find(e => e.fullName === selectedEmployee);
         
         // Add header rows
-        worksheet.addRow(["CROPRISE AGROCHEM LIMITED"]);
-        worksheet.addRow(["Travelling Expenses"]);
-        worksheet.addRow([
-          `Name: ${emp?.fullName || 'All'}`, 
-          `Designation: ${emp?.designation || '-'}`, 
-          `Dept: ${emp?.departmentId || '-'}`, 
-          `Code: ${emp?.employeeId || '-'}`, 
-          `HQ/State: ${emp?.region || '-'}`
+        const row1 = worksheet.addRow(["CROPRISE AGROCHEM LIMITED"]);
+        worksheet.mergeCells('A1:M1');
+        row1.font = { size: 16, bold: true };
+        row1.alignment = { vertical: 'middle', horizontal: 'center' };
+        row1.height = 35;
+        
+        const row2 = worksheet.addRow(["Travelling Expenses"]);
+        worksheet.mergeCells('A2:M2');
+        row2.font = { size: 14, bold: true };
+        row2.alignment = { vertical: 'middle', horizontal: 'center' };
+        row2.height = 30;
+
+        const row3 = worksheet.addRow([
+          `Name: ${emp?.fullName || 'All'}`, "", 
+          `Designation: ${emp?.designation || '-'}`, "", "",
+          `Dept: ${emp?.departmentId || '-'}`, "",
+          `Code: ${emp?.employeeId || '-'}`, "", "",
+          `HQ/State: ${emp?.region || '-'}`, "", ""
         ]);
-        worksheet.addRow([`From: ${dateRange.from}`, `To: ${dateRange.to}`]);
+        worksheet.mergeCells('A3:B3');
+        worksheet.mergeCells('C3:E3');
+        worksheet.mergeCells('F3:G3');
+        worksheet.mergeCells('H3:J3');
+        worksheet.mergeCells('K3:M3');
+        row3.font = { bold: true };
+        row3.alignment = { vertical: 'middle', horizontal: 'left' };
+        
+        const row4 = worksheet.addRow([
+          `From: ${dateRange.from}`, "", "", "", "", "",
+          `To: ${dateRange.to}`, "", "", "", "", "", ""
+        ]);
+        worksheet.mergeCells('A4:F4');
+        worksheet.mergeCells('G4:M4');
+        row4.font = { bold: true };
+        row4.alignment = { vertical: 'middle', horizontal: 'left' };
+        
         worksheet.addRow([]);
         
         const tableColumn = getTableColumns();
-        worksheet.addRow(tableColumn);
+        const headerRow = worksheet.addRow(tableColumn);
+        headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+        headerRow.eachCell(cell => {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2563EB' } };
+          cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+          cell.border = { top: {style:'thin'}, left: {style:'thin'}, bottom: {style:'thin'}, right: {style:'thin'} };
+        });
         
         const tableRows = reportData.map(row => {
           const rowData = { ...row };
@@ -259,8 +291,30 @@ export const ReportsTab = () => {
           return Object.values(rowData).map(val => String(val).replace(/₹/g, 'Rs. '));
         });
         
-        tableRows.forEach(row => worksheet.addRow(row));
-        if (totalRow) worksheet.addRow(totalRow);
+        tableRows.forEach(row => {
+          const r = worksheet.addRow(row);
+          r.eachCell(cell => {
+             cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+             cell.border = { top: {style:'thin'}, left: {style:'thin'}, bottom: {style:'thin'}, right: {style:'thin'} };
+          });
+        });
+
+        if (totalRow) {
+          const tRow = worksheet.addRow(totalRow);
+          tRow.font = { bold: true };
+          tRow.eachCell((cell, colNumber) => {
+             cell.alignment = { vertical: 'middle', horizontal: colNumber >= 7 ? 'right' : 'center' };
+             cell.border = { top: {style:'double'}, left: {style:'thin'}, bottom: {style:'double'}, right: {style:'thin'} };
+          });
+          worksheet.mergeCells(`A${tRow.number}:D${tRow.number}`);
+        }
+
+        worksheet.columns = [
+          { width: 12 }, { width: 12 }, { width: 25 }, { width: 30 },
+          { width: 10 }, { width: 12 }, { width: 12 }, { width: 15 },
+          { width: 15 }, { width: 18 }, { width: 15 }, { width: 15 },
+          { width: 18 }
+        ];
         
         if (logoSrc) {
           try {
@@ -270,8 +324,8 @@ export const ReportsTab = () => {
               extension: 'png',
             });
             worksheet.addImage(imageId, {
-              tl: { col: 5, row: 0 },
-              ext: { width: 120, height: 120 }
+              tl: { col: 11, row: 0 },
+              ext: { width: 80, height: 60 }
             });
           } catch (e) {
             console.error("Failed to add logo to Excel", e);
@@ -337,24 +391,28 @@ export const ReportsTab = () => {
         columnStyles: currentModuleConfig.module === 'meeting-travel' ? {
           0: { cellWidth: 15 },
           1: { cellWidth: 15 },
-          2: { cellWidth: 20 },
-          3: { cellWidth: 25 },
-          4: { cellWidth: 30 },
+          2: { cellWidth: 30 },
+          3: { cellWidth: 35 },
+          4: { cellWidth: 15 },
           5: { cellWidth: 15 },
-          6: { cellWidth: 12 },
-          7: { cellWidth: 15 },
-          8: { cellWidth: 15 },
-          9: { cellWidth: 15 },
-          10: { cellWidth: 15 },
-          11: { cellWidth: 15 },
-          12: { cellWidth: 15 },
-          13: { cellWidth: 18 }
+          6: { cellWidth: 15 },
+          7: { cellWidth: 20 },
+          8: { cellWidth: 20 },
+          9: { cellWidth: 20 },
+          10: { cellWidth: 20 },
+          11: { cellWidth: 20 },
+          12: { cellWidth: 20 }
         } : {},
       });
       
-      const finalY = (doc as any).lastAutoTable.finalY || startY + 50;
+      let finalY = (doc as any).lastAutoTable.finalY || startY + 50;
+      if (finalY + 40 > doc.internal.pageSize.getHeight()) {
+        doc.addPage();
+        finalY = 20;
+      }
       doc.setFontSize(10);
-      doc.text("Signature: ___________________", doc.internal.pageSize.getWidth() - 70, finalY + 30);
+      doc.text("Employee Signature: ___________________", 14, finalY + 30);
+      doc.text("Manager Signature: ___________________", doc.internal.pageSize.getWidth() - 80, finalY + 30);
       
       if (currentModuleConfig.module === 'meeting-travel') {
         for (const row of reportData) {
@@ -366,9 +424,8 @@ export const ReportsTab = () => {
             doc.setFontSize(10);
             const details = [
               `Date: ${row.date || 'N/A'}`,
-              `Employee: ${row.employee || 'N/A'}`,
               `Station: ${row.station || 'N/A'}`,
-              `Mode: ${row.mode || '-'} | KMs: ${row.kms || '0'} | Fuel: Rs ${row.fuel || '0'} | Daily: Rs ${row.daily || '0'}`,
+              `KMs: ${row.kms || '0'} | Fuel: Rs ${row.fuel || '0'}`,
               `Local: Rs ${row.local || '0'} | Hotel: Rs ${row.hotel || '0'} | Other: Rs ${row.other || '0'}`,
               `Total: Rs ${row.total || '0'}`,
             ];
@@ -479,7 +536,6 @@ export const ReportsTab = () => {
       "meeting-travel": [
         { label: "Total Distance", value: "245 km", trend: "+12%", icon: Navigation },
         { label: "Fuel Expenses", value: "₹2,150", trend: "+5%", icon: MapPin },
-        { label: "Daily Allowances", value: "₹950", trend: "-", icon: Briefcase },
         { label: "Total Cost", value: "₹3,100", trend: "+4%", icon: Activity },
       ],
     };
@@ -491,7 +547,7 @@ export const ReportsTab = () => {
       "sales-executive": ["Employee ID", "Employee", "Territory", "Visits", "Target (₹)", "Achieved (₹)", "Coverage"],
       "employee-portal": ["Employee ID", "Employee", "Attendance", "Tasks Completed", "KPI Score", "Leaves"],
       "inventory": ["Item", "SKU", "Opening", "Inward", "Outward", "Closing", "Value"],
-      "meeting-travel": ["Date", "Time (Dep-Arr)", "Employee", "Meeting Name", "Station Visited", "Type of Vehicle", "Rate per KM", "KMs Covered", "Fuel (Rs)", "Daily Allowance (Rs)", "Local Conveyances (Rs)", "Hotel Exp (Rs)", "Mobile/Other (Rs)", "Total (Rs)"]
+      "meeting-travel": ["Date", "Time", "Meeting Name", "Station", "Mode", "Rate", "KMs", "Fuel (Rs)", "Daily (Rs)", "Local Conv (Rs)", "Hotel (Rs)", "Other (Rs)", "Total (Rs)"]
     };
     return columns[selectedModule];
   };
@@ -880,7 +936,7 @@ export const ReportsTab = () => {
                           {/* Grand Total Row */}
                           {selectedModule === 'meeting-travel' && reportData.length > 0 && (
                             <TableRow className="bg-slate-50 font-bold border-t-2 border-slate-200 hover:bg-slate-50">
-                               <TableCell colSpan={7} className="text-right py-3 pr-4 text-slate-700">Grand Total:</TableCell>
+                               <TableCell colSpan={6} className="text-right py-3 pr-4 text-slate-700">Grand Total:</TableCell>
                                <TableCell className="py-3 text-sm">{reportData.reduce((sum, row) => sum + (Number(row.kms) || 0), 0).toFixed(2)}</TableCell>
                                <TableCell className="py-3 text-sm">₹{reportData.reduce((sum, row) => sum + (Number(row.fuel) || 0), 0).toFixed(2)}</TableCell>
                                <TableCell className="py-3 text-sm">₹{reportData.reduce((sum, row) => sum + (Number(row.daily) || 0), 0).toFixed(2)}</TableCell>
