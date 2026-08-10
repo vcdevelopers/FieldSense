@@ -859,15 +859,6 @@ export function MeetingsTab() {
     if (activeFilter === "In Progress") return m.status === "in-progress";
     if (activeFilter === "Completed") return m.status === "completed";
     if (activeFilter === "Cancelled") return m.status === "cancelled";
-    if (activeFilter === "Expenses") {
-      return m.momData?.expenses &&
-        (Number(m.momData.expenses.local || 0) > 0 ||
-          Number(m.momData.expenses.hotel || 0) > 0 ||
-          Number(m.momData.expenses.other || 0) > 0 ||
-          !!m.momData.expenses.localBill ||
-          !!m.momData.expenses.hotelBill ||
-          !!m.momData.expenses.otherBill);
-    }
 
     return true;
   }).sort((a, b) => {
@@ -881,7 +872,7 @@ export function MeetingsTab() {
     return b.startTime.localeCompare(a.startTime);
   });
 
-  const filterOptions = ["All", "Upcoming", "In Progress", "Completed", "Cancelled", "Expenses"];
+  const filterOptions = ["All", "Upcoming", "In Progress", "Completed", "Cancelled"];
 
   return (
     <div className="space-y-6">
@@ -1118,85 +1109,7 @@ export function MeetingsTab() {
                     </div>
                   )}
 
-                  {activeFilter === "Expenses" && meeting.momData?.expenses && (
-                    <div className="px-0 pb-2 mt-1">
-                      <div className="pt-3 border-t border-slate-100">
-                        {(() => {
-                          const meetEmp = employees.find(e => e.employeeId === meeting.organizerId);
-                          return (
-                            <div className="flex flex-col gap-2">
-                              <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-1.5">
-                                  {meetEmp?.profilePhoto ? (
-                                    <img src={meetEmp.profilePhoto} alt={meetEmp.fullName} className="w-5 h-5 rounded-full object-cover" />
-                                  ) : (
-                                    <div className="w-5 h-5 rounded-full bg-primary/10 text-primary flex items-center justify-center text-[9px] font-bold">
-                                      {(meetEmp?.fullName || meeting.organizer || "U").charAt(0)}
-                                    </div>
-                                  )}
-                                  <span className="text-xs font-semibold text-slate-700">{meetEmp?.fullName || meeting.organizer}</span>
-                                </div>
-                                <Badge variant={meeting.momData.expenses.status === 'approved' ? 'default' : meeting.momData.expenses.status === 'denied' ? 'destructive' : 'secondary'} className="text-[9px] h-4 px-1.5 py-0">
-                                  {meeting.momData.expenses.status.toUpperCase()}
-                                </Badge>
-                              </div>
-
-                              <div className="flex justify-between items-start bg-slate-50 p-2.5 rounded-md border border-slate-100">
-                                <div className="flex flex-col gap-1 w-full">
-                                  <div className="flex gap-4 text-[11px] text-slate-700 font-medium pb-1.5 border-b border-slate-200/60 w-full mb-0.5">
-                                    {Number(meeting.momData.expenses.local) > 0 && <span>Local: ₹{meeting.momData.expenses.local}</span>}
-                                    {Number(meeting.momData.expenses.hotel) > 0 && <span>Hotel: ₹{meeting.momData.expenses.hotel}</span>}
-                                    {Number(meeting.momData.expenses.other) > 0 && <span>Other: ₹{meeting.momData.expenses.other}</span>}
-                                  </div>
-                                  <div className="flex items-center gap-2">
-                                    <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wide">Total:</span>
-                                    <span className="font-bold text-primary text-sm">₹{(Number(meeting.momData.expenses.local) || 0) + (Number(meeting.momData.expenses.hotel) || 0) + (Number(meeting.momData.expenses.other) || 0)}</span>
-                                  </div>
-                                </div>
-
-
-                                {isAdmin && meeting.momData.expenses.status !== 'pending' && (
-                                  <div className="flex gap-1.5 mt-2">
-                                    <Button size="sm" variant="outline" className="h-6 text-[10px] px-2 font-semibold" onClick={() => handleExpenseApproval(meeting.id, 'pending')}>
-                                      Cancel Decision
-                                    </Button>
-                                  </div>
-                                )}
-                                {isAdmin && (!meeting.momData.expenses.status || meeting.momData.expenses.status === 'pending') && (
-                                  <div className="flex gap-1.5 mt-2">
-                                    <Button size="sm" className="h-6 text-[10px] px-2 font-semibold bg-emerald-600 hover:bg-emerald-700 text-white" onClick={() => handleExpenseApproval(meeting.id, 'approved')}>
-                                      Approve
-                                    </Button>
-                                    <Button size="sm" className="h-6 text-[10px] px-2 font-semibold bg-rose-600 hover:bg-rose-700 text-white" onClick={() => handleExpenseApproval(meeting.id, 'denied')}>
-                                      Reject
-                                    </Button>
-                                  </div>
-                                )}
-                              </div>
-
-                              <div className="flex gap-2">
-                                {meeting.momData.expenses.localBill && (
-                                  <div className="relative w-10 h-10 rounded border border-slate-200 overflow-hidden cursor-pointer hover:ring-1 hover:ring-primary transition-all" onClick={() => setPreviewPhoto({ url: meeting.momData.expenses.localBill, title: "Local Conveyance Bill" })}>
-                                    <img src={meeting.momData.expenses.localBill} alt="Local Bill" className="w-full h-full object-cover" />
-                                  </div>
-                                )}
-                                {meeting.momData.expenses.hotelBill && (
-                                  <div className="relative w-10 h-10 rounded border border-slate-200 overflow-hidden cursor-pointer hover:ring-1 hover:ring-primary transition-all" onClick={() => setPreviewPhoto({ url: meeting.momData.expenses.hotelBill, title: "Hotel Expense Bill" })}>
-                                    <img src={meeting.momData.expenses.hotelBill} alt="Hotel Bill" className="w-full h-full object-cover" />
-                                  </div>
-                                )}
-                                {meeting.momData.expenses.otherBill && (
-                                  <div className="relative w-10 h-10 rounded border border-slate-200 overflow-hidden cursor-pointer hover:ring-1 hover:ring-primary transition-all" onClick={() => setPreviewPhoto({ url: meeting.momData.expenses.otherBill, title: "Other Expense Bill" })}>
-                                    <img src={meeting.momData.expenses.otherBill} alt="Other Bill" className="w-full h-full object-cover" />
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })()}
-                      </div>
-                    </div>
-                  )}
+                  {/* Removed Expenses Section */}
 
                   <div className="flex justify-center -mx-3.5 border-t border-slate-50">
                     <Button
@@ -1505,94 +1418,11 @@ export function MeetingsTab() {
                                       </div>
                                     </div>
                                   )}
-                                  {meeting.momData.expenses && (
-                                    <div className="pt-3 mt-3 border-t border-slate-200">
-                                      <div className="flex items-center justify-between mb-2">
-                                        <span className="font-semibold text-slate-700">Expenses Declared</span>
-                                        <Badge variant={meeting.momData.expenses.status === 'approved' ? 'default' : meeting.momData.expenses.status === 'denied' ? 'destructive' : 'secondary'}>
-                                          {meeting.momData.expenses.status.toUpperCase()}
-                                        </Badge>
-                                      </div>
-                                      <div className="grid grid-cols-2 gap-2 text-sm mb-3 bg-slate-50 p-2 rounded-md border border-slate-100">
-                                        <div className="flex justify-between">
-                                          <span className="text-slate-500">Local Conv:</span>
-                                          <span className="font-medium">₹{meeting.momData.expenses.local || 0}</span>
-                                        </div>
-                                        <div className="flex justify-between">
-                                          <span className="text-slate-500">Hotel:</span>
-                                          <span className="font-medium">₹{meeting.momData.expenses.hotel || 0}</span>
-                                        </div>
-                                        <div className="flex justify-between">
-                                          <span className="text-slate-500">Other:</span>
-                                          <span className="font-medium">₹{meeting.momData.expenses.other || 0}</span>
-                                        </div>
-                                        <div className="flex justify-between border-t border-slate-200 pt-1 mt-1 col-span-2">
-                                          <span className="font-semibold text-slate-700">Total:</span>
-                                          <span className="font-bold text-primary">₹{(Number(meeting.momData.expenses.local) || 0) + (Number(meeting.momData.expenses.hotel) || 0) + (Number(meeting.momData.expenses.other) || 0)}</span>
-                                        </div>
-                                      </div>
-
-                                      <div className="flex gap-4 mb-3">
-                                        {meeting.momData.expenses.localBill && (
-                                          <div>
-                                            <span className="font-medium text-slate-700 text-xs block mb-1">Local Conveyance Bill</span>
-                                            <div
-                                              className="relative w-20 h-20 rounded-md border border-slate-200 overflow-hidden cursor-pointer hover:ring-2 hover:ring-primary transition-all"
-                                              onClick={() => setPreviewPhoto({ url: meeting.momData.expenses.localBill, title: "Local Conveyance Bill" })}
-                                            >
-                                              <img src={meeting.momData.expenses.localBill} alt="Local Bill" className="w-full h-full object-cover" />
-                                            </div>
-                                          </div>
-                                        )}
-                                        {meeting.momData.expenses.hotelBill && (
-                                          <div>
-                                            <span className="font-medium text-slate-700 text-xs block mb-1">Hotel Bill</span>
-                                            <div
-                                              className="relative w-20 h-20 rounded-md border border-slate-200 overflow-hidden cursor-pointer hover:ring-2 hover:ring-primary transition-all"
-                                              onClick={() => setPreviewPhoto({ url: meeting.momData.expenses.hotelBill, title: "Hotel Expense Bill" })}
-                                            >
-                                              <img src={meeting.momData.expenses.hotelBill} alt="Hotel Bill" className="w-full h-full object-cover" />
-                                            </div>
-                                          </div>
-                                        )}
-                                        {meeting.momData.expenses.otherBill && (
-                                          <div>
-                                            <span className="font-medium text-slate-700 text-xs block mb-1">Other Exp Bill</span>
-                                            <div
-                                              className="relative w-20 h-20 rounded-md border border-slate-200 overflow-hidden cursor-pointer hover:ring-2 hover:ring-primary transition-all"
-                                              onClick={() => setPreviewPhoto({ url: meeting.momData.expenses.otherBill, title: "Other Expense Bill" })}
-                                            >
-                                              <img src={meeting.momData.expenses.otherBill} alt="Other Bill" className="w-full h-full object-cover" />
-                                            </div>
-                                          </div>
-                                        )}
-                                      </div>
-
-
-                                      {isAdmin && meeting.momData.expenses.status !== 'pending' && (
-                                        <div className="mt-2">
-                                          <Button size="sm" variant="outline" className="w-full text-xs" onClick={() => handleExpenseApproval(meeting.id, 'pending')}>
-                                            Cancel Decision
-                                          </Button>
-                                        </div>
-                                      )}
-                                      {isAdmin && (!meeting.momData.expenses.status || meeting.momData.expenses.status === 'pending') && (
-                                        <div className="mt-2 flex gap-2">
-                                          <Button size="sm" className="w-full text-xs bg-emerald-600 hover:bg-emerald-700 text-white" onClick={() => handleExpenseApproval(meeting.id, 'approved')}>
-                                            Approve
-                                          </Button>
-                                          <Button size="sm" className="w-full text-xs bg-rose-600 hover:bg-rose-700 text-white" onClick={() => handleExpenseApproval(meeting.id, 'denied')}>
-                                            Reject
-                                          </Button>
-                                        </div>
-                                      )}
-                                      <div className="mt-4 pt-3 border-t border-slate-200">
-                                        <Button size="sm" variant="outline" className="w-full text-xs" onClick={(e) => { e.stopPropagation(); openMomModal(meeting.id); }}>
-                                          Edit MOM
-                                        </Button>
-                                      </div>
-                                    </div>
-                                  )}
+                                  <div className="mt-4 pt-3 border-t border-slate-200">
+                                    <Button size="sm" variant="outline" className="w-full text-xs" onClick={(e) => { e.stopPropagation(); openMomModal(meeting.id); }}>
+                                      Edit MOM
+                                    </Button>
+                                  </div>
                                 </div>
                               )}
                             </div>
@@ -1920,106 +1750,7 @@ export function MeetingsTab() {
               />
             </div>
 
-            <div className="pt-4 border-t border-border">
-              <h3 className="font-semibold text-sm mb-3 text-slate-800">Add Expenses (Optional)</h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-4">
-                <div className="space-y-3 bg-slate-50 p-3 rounded-lg border border-slate-100">
-                  <Label className="text-sm font-semibold text-slate-700">Local Conveyance (₹)</Label>
-                  <Input
-                    type="number" min="0" placeholder="0" className="bg-white"
-                    value={momFormData.expenses.local}
-                    onChange={(e) => setMomFormData({
-                      ...momFormData,
-                      expenses: { ...momFormData.expenses, local: e.target.value }
-                    })}
-                  />
-                  <div className="space-y-1.5">
-                    <Label className="text-xs text-slate-500">Upload Bill Image</Label>
-                    {momFormData.expenses.localBill ? (
-                      <div className="flex items-center gap-2">
-                        <div className="relative w-12 h-12 rounded border border-slate-200 overflow-hidden cursor-pointer" onClick={() => setPreviewPhoto({ url: momFormData.expenses.localBill, title: "Bill Image" })}>
-                          <img src={momFormData.expenses.localBill} alt="Bill" className="w-full h-full object-cover" />
-                        </div>
-                        <Button type="button" variant="outline" size="sm" className="text-xs h-8" onClick={() => setMomFormData({ ...momFormData, expenses: { ...momFormData.expenses, localBill: "" } })}>Clear</Button>
-                      </div>
-                    ) : (
-                      <Button type="button" variant="outline" size="sm" className="w-full text-[11px] h-9 bg-white hover:bg-slate-50" onClick={() => handleCaptureBill("localBill")}>
-                        <Camera className="w-3.5 h-3.5 mr-1.5" /> Capture Bill Photo
-                      </Button>
-                    )}
-                    {momFormData.expenses.localBill && (
-                      <div className="text-[10px] text-emerald-600 font-medium flex items-center gap-1 mt-1">
-                        <CheckCircle2 className="w-3 h-3" /> Uploaded
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="space-y-3 bg-slate-50 p-3 rounded-lg border border-slate-100">
-                  <Label className="text-sm font-semibold text-slate-700">Hotel Expenses (₹)</Label>
-                  <Input
-                    type="number" min="0" placeholder="0" className="bg-white"
-                    value={momFormData.expenses.hotel}
-                    onChange={(e) => setMomFormData({
-                      ...momFormData,
-                      expenses: { ...momFormData.expenses, hotel: e.target.value }
-                    })}
-                  />
-                  <div className="space-y-1.5">
-                    <Label className="text-xs text-slate-500">Upload Bill Image</Label>
-                    {momFormData.expenses.hotelBill ? (
-                      <div className="flex items-center gap-2">
-                        <div className="relative w-12 h-12 rounded border border-slate-200 overflow-hidden cursor-pointer" onClick={() => setPreviewPhoto({ url: momFormData.expenses.hotelBill, title: "Bill Image" })}>
-                          <img src={momFormData.expenses.hotelBill} alt="Bill" className="w-full h-full object-cover" />
-                        </div>
-                        <Button type="button" variant="outline" size="sm" className="text-xs h-8" onClick={() => setMomFormData({ ...momFormData, expenses: { ...momFormData.expenses, hotelBill: "" } })}>Clear</Button>
-                      </div>
-                    ) : (
-                      <Button type="button" variant="outline" size="sm" className="w-full text-[11px] h-9 bg-white hover:bg-slate-50" onClick={() => handleCaptureBill("hotelBill")}>
-                        <Camera className="w-3.5 h-3.5 mr-1.5" /> Capture Bill Photo
-                      </Button>
-                    )}
-                    {momFormData.expenses.hotelBill && (
-                      <div className="text-[10px] text-emerald-600 font-medium flex items-center gap-1 mt-1">
-                        <CheckCircle2 className="w-3 h-3" /> Uploaded
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="space-y-3 bg-slate-50 p-3 rounded-lg border border-slate-100">
-                  <Label className="text-sm font-semibold text-slate-700">Mobile/Other (₹)</Label>
-                  <Input
-                    type="number" min="0" placeholder="0" className="bg-white"
-                    value={momFormData.expenses.other}
-                    onChange={(e) => setMomFormData({
-                      ...momFormData,
-                      expenses: { ...momFormData.expenses, other: e.target.value }
-                    })}
-                  />
-                  <div className="space-y-1.5">
-                    <Label className="text-xs text-slate-500">Upload Bill Image</Label>
-                    {momFormData.expenses.otherBill ? (
-                      <div className="flex items-center gap-2">
-                        <div className="relative w-12 h-12 rounded border border-slate-200 overflow-hidden cursor-pointer" onClick={() => setPreviewPhoto({ url: momFormData.expenses.otherBill, title: "Bill Image" })}>
-                          <img src={momFormData.expenses.otherBill} alt="Bill" className="w-full h-full object-cover" />
-                        </div>
-                        <Button type="button" variant="outline" size="sm" className="text-xs h-8" onClick={() => setMomFormData({ ...momFormData, expenses: { ...momFormData.expenses, otherBill: "" } })}>Clear</Button>
-                      </div>
-                    ) : (
-                      <Button type="button" variant="outline" size="sm" className="w-full text-[11px] h-9 bg-white hover:bg-slate-50" onClick={() => handleCaptureBill("otherBill")}>
-                        <Camera className="w-3.5 h-3.5 mr-1.5" /> Capture Bill Photo
-                      </Button>
-                    )}
-                    {momFormData.expenses.otherBill && (
-                      <div className="text-[10px] text-emerald-600 font-medium flex items-center gap-1 mt-1">
-                        <CheckCircle2 className="w-3 h-3" /> Uploaded
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
+            {/* Add Expenses (Optional) section removed */}
           </div>
           <DialogFooter className="flex-col sm:flex-row gap-2">
             <Button variant="outline" onClick={() => setMomModalOpen(false)}>
