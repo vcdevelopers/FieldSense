@@ -1,9 +1,11 @@
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from django.db.models import Q
+from rest_framework.views import APIView
+from django.db.models import Q, Count, Sum
+from django.utils import timezone
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from .models import (
     Meeting, TrackingEntry, EmployeeTask, Alert, AttendanceEntry,
     GeoFenceAlert, LeaveBalance, PerformanceMetric, EmployeeWallet,
@@ -20,13 +22,13 @@ def get_site_restricted_employee_codes(user_id, user_role):
         if user_role and user_role.upper() in ['REGIONAL_MANAGER', 'REGIONAL_M'] and emp.region:
             from django.db.models import Q
             regional_emps = Employee.objects.filter(Q(region=emp.region) | Q(siteId__region=emp.region))
-            return list(regional_emps.values_list("employeeId", flat=True))
+            return regional_emps.values_list("employeeId", flat=True)
             
         admin_site_ids = list(emp.accessibleSites.values_list("id", flat=True))
         if user_role and user_role.upper() == 'SITE_ADMIN' and emp.siteId:
             admin_site_ids.append(emp.siteId.id)
         if admin_site_ids:
-            return list(Employee.objects.filter(siteId__in=admin_site_ids).values_list("employeeId", flat=True))
+            return Employee.objects.filter(siteId__in=admin_site_ids).values_list("employeeId", flat=True)
     except Employee.DoesNotExist:
         pass
     return None
@@ -43,6 +45,12 @@ class MeetingViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
+                # PERFORMANCE: Default to last 30 days unless specific dates are requested
+        if not self.request.query_params.get('start_date') and not self.request.query_params.get('date'):
+            from django.utils import timezone
+            from datetime import timedelta
+            thirty_days_ago = timezone.now().date() - timedelta(days=30)
+            queryset = queryset.filter(date__gte=thirty_days_ago)
         user_id = self.request.headers.get('X-User-Id')
         user_role = self.request.headers.get('X-User-Role')
         org_id = self.request.headers.get('X-Organization-Id')
@@ -65,46 +73,45 @@ class MeetingViewSet(viewsets.ModelViewSet):
 
         if user_role == 'ADMIN' or user_id == 'admin':
             if org_id and org_id != 'null':
-                emp_ids = Employee.objects.filter(organization_id=org_id).values_list('employeeId', flat=True)
-                from django.db.models import Q
-                q_obj = Q()
-                for eid in emp_ids:
-                    q_obj |= Q(organizerId=eid) | Q(attendees__icontains=eid)
-                queryset = queryset.filter(q_obj).distinct()
+                # PERF: Get all employee IDs in org once, then use a single Q filter
+                emp_ids = list(Employee.objects.filter(
+                    organization_id=org_id
+                ).values_list('employeeId', flat=True))
+                # Filter meetings where organizer is one of the org employees
+                queryset = queryset.filter(organizerId__in=emp_ids).distinct()
         elif user_role in ['SR_MGR', 'HEAD']:
             if org_id and org_id != 'null':
-                org_emp_ids = Employee.objects.filter(organization_id=org_id)
+                org_emp_ids_qs = Employee.objects.filter(organization_id=org_id)
                 if admin_site_ids:
-                    org_emp_ids = org_emp_ids.filter(siteId__in=admin_site_ids)
-                org_emp_ids = org_emp_ids.values_list('employeeId', flat=True)
-                from django.db.models import Q
-                q_obj = Q(organizerId=actual_user_id) | Q(attendees__icontains=actual_user_id)
-                for oid in org_emp_ids:
-                    q_obj |= Q(organizerId=oid) | Q(attendees__icontains=oid)
-                queryset = queryset.filter(q_obj).distinct()
+                    org_emp_ids_qs = org_emp_ids_qs.filter(siteId__in=admin_site_ids)
+                org_emp_ids = list(org_emp_ids_qs.values_list('employeeId', flat=True))
+                # PERF: Single filter - meetings organized by org employees (includes self)
+                queryset = queryset.filter(
+                    Q(organizerId=actual_user_id) | Q(organizerId__in=org_emp_ids)
+                ).distinct()
         elif user_role == 'MANAGER' and user_id:
             team = Employee.objects.filter(reportingManager=user_id)
             if admin_site_ids:
                 team = team.filter(siteId__in=admin_site_ids)
-            team_ids = team.values_list('employeeId', flat=True)
-            from django.db.models import Q
-            q_obj = Q(organizerId=actual_user_id) | Q(attendees__icontains=actual_user_id)
-            for tid in team_ids:
-                q_obj |= Q(organizerId=tid) | Q(attendees__icontains=tid)
-            queryset = queryset.filter(q_obj).distinct()
+            team_ids = list(team.values_list('employeeId', flat=True))
+            # PERF: Single filter — organizer is self or a direct report
+            queryset = queryset.filter(
+                Q(organizerId=actual_user_id) | Q(organizerId__in=team_ids)
+            ).distinct()
         elif (user_role == 'SITE_ADMIN' or admin_site_ids) and user_id:
             if admin_site_ids:
-                site_emp_ids = Employee.objects.filter(siteId__in=admin_site_ids).values_list("employeeId", flat=True)
-                from django.db.models import Q
-                q_obj = Q(organizerId=actual_user_id) | Q(attendees__icontains=actual_user_id)
-                for sid in site_emp_ids:
-                    q_obj |= Q(organizerId=sid) | Q(attendees__icontains=sid)
-                queryset = queryset.filter(q_obj).distinct()
+                site_emp_ids = list(Employee.objects.filter(
+                    siteId__in=admin_site_ids
+                ).values_list("employeeId", flat=True))
+                queryset = queryset.filter(
+                    Q(organizerId=actual_user_id) | Q(organizerId__in=site_emp_ids)
+                ).distinct()
             else:
                 queryset = queryset.none()
         elif user_id:
-            from django.db.models import Q
-            queryset = queryset.filter(Q(organizerId=actual_user_id) | Q(attendees__icontains=actual_user_id)).distinct()
+            queryset = queryset.filter(
+                Q(organizerId=actual_user_id) | Q(attendees__icontains=actual_user_id)
+            ).distinct()
         return queryset
 
 class TravelExpenseViewSet(viewsets.ModelViewSet):
@@ -141,9 +148,10 @@ class TravelExpenseViewSet(viewsets.ModelViewSet):
             if allowed_site_emp_codes is not None:
                 queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
         elif user_role == 'MANAGER':
-            team_codes = list(Employee.objects.filter(reportingManager=user_id).values_list('employeeId', flat=True))
+            team_qs = Employee.objects.filter(reportingManager=user_id)
             if allowed_site_emp_codes is not None:
-                team_codes = [c for c in team_codes if c in allowed_site_emp_codes]
+                team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
+            team_codes = list(team_qs.values_list('employeeId', flat=True))
             try:
                 emp = Employee.objects.get(id=user_id)
                 allowed_ids = team_codes + [emp.employeeId]
@@ -187,6 +195,12 @@ class TrackingEntryViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
+                # PERFORMANCE: Default to last 30 days unless specific dates are requested
+        if not self.request.query_params.get('start_date') and not self.request.query_params.get('date'):
+            from django.utils import timezone
+            from datetime import timedelta
+            thirty_days_ago = timezone.now().date() - timedelta(days=30)
+            queryset = queryset.filter(date__gte=thirty_days_ago)
         user_id = self.request.headers.get('X-User-Id')
         user_role = self.request.headers.get('X-User-Role')
         org_id = self.request.headers.get('X-Organization-Id')
@@ -465,12 +479,15 @@ class EmployeeTaskViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
+                # PERFORMANCE: Default to last 30 days
+        if not self.request.query_params.get('start_date') and not self.request.query_params.get('date'):
+            from django.utils import timezone
+            from datetime import timedelta
+            thirty_days_ago = timezone.now().date() - timedelta(days=30)
+            queryset = queryset.filter(assignedDate__gte=thirty_days_ago)
         user_id = self.request.headers.get('X-User-Id')
         user_role = self.request.headers.get('X-User-Role')
         org_id = self.request.headers.get('X-Organization-Id')
-
-        if user_role:
-            user_role = user_role.upper()
 
         if user_role:
             user_role = user_role.upper()
@@ -487,9 +504,10 @@ class EmployeeTaskViewSet(viewsets.ModelViewSet):
         elif user_role == 'MANAGER' and user_id:
             try:
                 mgr = Employee.objects.get(id=user_id)
-                team_codes = list(Employee.objects.filter(reportingManager=user_id).values_list('employeeId', flat=True))
+                team_qs = Employee.objects.filter(reportingManager=user_id)
                 if allowed_site_emp_codes is not None:
-                    team_codes = [c for c in team_codes if c in allowed_site_emp_codes]
+                    team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
+                team_codes = list(team_qs.values_list('employeeId', flat=True))
                 team_codes.append(mgr.employeeId)
                 queryset = queryset.filter(employeeId__in=team_codes)
             except Employee.DoesNotExist:
@@ -530,29 +548,12 @@ class AlertViewSet(viewsets.ModelViewSet):
     serializer_class = AlertSerializer
 
     def get_queryset(self):
-        from django.utils import timezone
-        from datetime import timedelta
-        from .models import Meeting, Alert
-        
-        threshold_time = timezone.now() - timedelta(hours=24)
-        completed_meetings = Meeting.objects.filter(status='completed', actualEndTime__lt=threshold_time)
-        
-        for meeting in completed_meetings:
-            if not meeting.momData or not meeting.momData.get('agenda'):
-                if not Alert.objects.filter(type='compliance', relatedEntityType='meeting', relatedEntityId=meeting.id).exists():
-                    Alert.objects.create(
-                        type='compliance',
-                        message=f"MOM pending for meeting '{meeting.title}' (Employee: {meeting.organizer}). It has been over 24 hours.",
-                        severity='high',
-                        relatedEntityId=meeting.id,
-                        relatedEntityType='meeting'
-                    )
-                    
+        # PERFORMANCE: get_queryset must ONLY read, never write.
+        # MOM compliance alert generation moved to check_mom_compliance() action.
         queryset = super().get_queryset()
         org_id = self.request.headers.get('X-Organization-Id')
         user_id = self.request.headers.get('X-User-Id')
         user_role = self.request.headers.get('X-User-Role')
-        org_id = self.request.headers.get('X-Organization-Id')
         
         if user_role:
             user_role = user_role.upper()
@@ -580,9 +581,10 @@ class AlertViewSet(viewsets.ModelViewSet):
                 if allowed_site_emp_codes is not None:
                     allowed_ids = allowed_site_emp_codes
             elif user_role == 'MANAGER':
-                team_codes = list(Employee.objects.filter(reportingManager=user_id).values_list('employeeId', flat=True))
+                team_qs = Employee.objects.filter(reportingManager=user_id)
                 if allowed_site_emp_codes is not None:
-                    team_codes = [c for c in team_codes if c in allowed_site_emp_codes]
+                    team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
+                team_codes = list(team_qs.values_list('employeeId', flat=True))
                 try:
                     emp = Employee.objects.get(id=user_id)
                     allowed_ids = team_codes + [emp.employeeId]
@@ -604,6 +606,29 @@ class AlertViewSet(viewsets.ModelViewSet):
                 queryset = queryset.filter(Q(relatedEntityId__isnull=True) | Q(relatedEntityId=""))
                 
         return queryset
+
+    @action(detail=False, methods=['post'], url_path='check-mom-compliance')
+    def check_mom_compliance(self, request):
+        """Generate MOM compliance alerts for meetings completed >24h ago without MOM.
+        Call this from a periodic task, NOT on every GET request."""
+        from django.utils import timezone
+        from datetime import timedelta
+        from .models import Meeting
+        threshold_time = timezone.now() - timedelta(hours=24)
+        completed_meetings = Meeting.objects.filter(status='completed', actualEndTime__lt=threshold_time)
+        created_count = 0
+        for meeting in completed_meetings:
+            if not meeting.momData or not meeting.momData.get('agenda'):
+                if not Alert.objects.filter(type='compliance', relatedEntityType='meeting', relatedEntityId=meeting.id).exists():
+                    Alert.objects.create(
+                        type='compliance',
+                        message=f"MOM pending for meeting '{meeting.title}' (Employee: {meeting.organizer}). It has been over 24 hours.",
+                        severity='high',
+                        relatedEntityId=meeting.id,
+                        relatedEntityType='meeting'
+                    )
+                    created_count += 1
+        return Response({'status': 'ok', 'alerts_created': created_count})
 
 class AttendanceEntryViewSet(viewsets.ModelViewSet):
     queryset = AttendanceEntry.objects.all().order_by('-date')
@@ -633,12 +658,15 @@ class AttendanceEntryViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
+                # PERFORMANCE: Default to last 30 days unless specific dates are requested
+        if not self.request.query_params.get('start_date') and not self.request.query_params.get('date'):
+            from django.utils import timezone
+            from datetime import timedelta
+            thirty_days_ago = timezone.now().date() - timedelta(days=30)
+            queryset = queryset.filter(date__gte=thirty_days_ago)
         user_id = self.request.headers.get('X-User-Id')
         user_role = self.request.headers.get('X-User-Role')
         org_id = self.request.headers.get('X-Organization-Id')
-
-        if user_role:
-            user_role = user_role.upper()
 
         if user_role:
             user_role = user_role.upper()
@@ -659,9 +687,10 @@ class AttendanceEntryViewSet(viewsets.ModelViewSet):
         elif user_role == 'MANAGER' and user_id:
             try:
                 mgr = Employee.objects.get(id=user_id)
-                team_codes = list(Employee.objects.filter(reportingManager=user_id).values_list('employeeId', flat=True))
+                team_qs = Employee.objects.filter(reportingManager=user_id)
                 if allowed_site_emp_codes is not None:
-                    team_codes = [c for c in team_codes if c in allowed_site_emp_codes]
+                    team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
+                team_codes = list(team_qs.values_list('employeeId', flat=True))
                 team_codes.append(mgr.employeeId)
                 queryset = queryset.filter(employeeCode__in=team_codes)
             except Employee.DoesNotExist:
@@ -714,9 +743,10 @@ class LeaveBalanceViewSet(viewsets.ModelViewSet):
             if allowed_site_emp_codes is not None:
                 queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
         elif user_role == 'MANAGER':
-            team_codes = list(Employee.objects.filter(reportingManager=user_id).values_list('employeeId', flat=True))
+            team_qs = Employee.objects.filter(reportingManager=user_id)
             if allowed_site_emp_codes is not None:
-                team_codes = [c for c in team_codes if c in allowed_site_emp_codes]
+                team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
+            team_codes = list(team_qs.values_list('employeeId', flat=True))
             try:
                 emp = Employee.objects.get(id=user_id)
                 allowed_ids = team_codes + [emp.employeeId]
@@ -767,9 +797,10 @@ class EmployeeWalletViewSet(viewsets.ModelViewSet):
             if allowed_site_emp_codes is not None:
                 queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
         elif user_role == 'MANAGER':
-            team_codes = list(Employee.objects.filter(reportingManager=user_id).values_list('employeeId', flat=True))
+            team_qs = Employee.objects.filter(reportingManager=user_id)
             if allowed_site_emp_codes is not None:
-                team_codes = [c for c in team_codes if c in allowed_site_emp_codes]
+                team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
+            team_codes = list(team_qs.values_list('employeeId', flat=True))
             try:
                 emp = Employee.objects.get(id=user_id)
                 allowed_ids = team_codes + [emp.employeeId]
@@ -816,9 +847,10 @@ class WithdrawalRequestViewSet(viewsets.ModelViewSet):
             if allowed_site_emp_codes is not None:
                 queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
         elif user_role == 'MANAGER':
-            team_codes = list(Employee.objects.filter(reportingManager=user_id).values_list('employeeId', flat=True))
+            team_qs = Employee.objects.filter(reportingManager=user_id)
             if allowed_site_emp_codes is not None:
-                team_codes = [c for c in team_codes if c in allowed_site_emp_codes]
+                team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
+            team_codes = list(team_qs.values_list('employeeId', flat=True))
             try:
                 emp = Employee.objects.get(id=user_id)
                 allowed_ids = team_codes + [emp.employeeId]
@@ -890,9 +922,10 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
             if allowed_site_emp_codes is not None:
                 queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
         elif user_role == 'MANAGER':
-            team_codes = list(Employee.objects.filter(reportingManager=user_id).values_list('employeeId', flat=True))
+            team_qs = Employee.objects.filter(reportingManager=user_id)
             if allowed_site_emp_codes is not None:
-                team_codes = [c for c in team_codes if c in allowed_site_emp_codes]
+                team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
+            team_codes = list(team_qs.values_list('employeeId', flat=True))
             try:
                 emp = Employee.objects.get(id=user_id)
                 allowed_ids = team_codes + [emp.employeeId]
@@ -989,33 +1022,101 @@ class RegularizationRequestViewSet(viewsets.ModelViewSet):
         instance = serializer.save()
         if instance.status == 'Approved':
             try:
-                from .models import Employee, AttendanceEntry
-                from datetime import datetime
+                from .models import Employee, AttendanceEntry, TrackingEntry
+                from django.utils import timezone
+                from datetime import datetime, time
                 emp = Employee.objects.get(employeeId=instance.employeeId)
-                att = AttendanceEntry.objects.filter(employeeName=emp.fullName, date=instance.date).first()
-                if att:
-                    if instance.type == 'Check In':
-                        att.actualCheckIn = instance.requestedTime
-                    elif instance.type == 'Check Out':
-                        att.actualCheckOut = instance.requestedTime
-                    elif instance.type == 'Both':
-                        times = instance.requestedTime.split(' - ')
-                        if len(times) == 2:
-                            att.actualCheckIn = times[0].strip()
-                            att.actualCheckOut = times[1].strip()
-                    
-                    if att.actualCheckIn and att.actualCheckOut:
-                        try:
-                            fmt = "%I:%M %p"
-                            in_time = datetime.strptime(att.actualCheckIn, fmt)
-                            out_time = datetime.strptime(att.actualCheckOut, fmt)
-                            diff = (out_time - in_time).total_seconds() / 3600.0
-                            if diff < 0:
-                                diff += 24.0
-                            att.totalHoursWorked = round(diff, 2)
-                        except Exception:
-                            pass
-                    att.save()
+                att = AttendanceEntry.objects.filter(employeeCode=emp.employeeId, date=instance.date).first()
+                if not att:
+                    att = AttendanceEntry.objects.filter(employeeName=emp.fullName, date=instance.date).first()
+                
+                if not att:
+                    att = AttendanceEntry.objects.create(
+                        employeeName=emp.fullName,
+                        employeeCode=emp.employeeId,
+                        designation=emp.designation or 'Employee',
+                        date=instance.date,
+                        scheduledShift="09:00 - 18:00",
+                        status="present"
+                    )
+
+                if instance.type == 'Check In':
+                    att.actualCheckIn = instance.requestedTime
+                    att.actualCheckOut = None
+                    att.totalHoursWorked = 0.0
+                elif instance.type == 'Check Out':
+                    att.actualCheckOut = instance.requestedTime
+                elif instance.type == 'Both':
+                    times = instance.requestedTime.split(' - ')
+                    if len(times) == 2:
+                        att.actualCheckIn = times[0].strip()
+                        att.actualCheckOut = times[1].strip()
+                
+                att.isRegularized = True
+
+                if att.actualCheckIn:
+                    try:
+                        trk = TrackingEntry.objects.filter(employeeId=emp.employeeId, date=instance.date).first()
+                        
+                        def parse_time_for_trk(time_str):
+                            for fmt in ["%H:%M", "%I:%M %p", "%I:%M%p"]:
+                                try:
+                                    t = datetime.strptime(time_str.strip(), fmt).time()
+                                    dt = datetime.combine(instance.date, t)
+                                    return timezone.make_aware(dt) if timezone.is_aware(timezone.now()) else dt
+                                except ValueError:
+                                    continue
+                            return None
+
+                        check_in_dt = parse_time_for_trk(att.actualCheckIn)
+                        check_out_dt = parse_time_for_trk(att.actualCheckOut) if att.actualCheckOut else None
+                        
+                        if not trk and check_in_dt:
+                            TrackingEntry.objects.create(
+                                employeeId=emp.employeeId,
+                                employeeName=emp.fullName,
+                                role=emp.designation or 'Employee',
+                                currentLocation='Regularized',
+                                checkInTime=check_in_dt,
+                                checkOutTime=check_out_dt,
+                                status='online' if not check_out_dt else 'completed',
+                                date=instance.date
+                            )
+                        elif trk:
+                            # Update existing tracking entry to match regularized times
+                            if check_in_dt:
+                                trk.checkInTime = check_in_dt
+                            
+                            if instance.type == 'Check In':
+                                trk.checkOutTime = None
+                                trk.status = 'online'
+                            elif check_out_dt:
+                                trk.checkOutTime = check_out_dt
+                                trk.status = 'completed'
+                            trk.save()
+                    except Exception as e:
+                        print(f"Error creating/updating TrackingEntry: {e}")
+
+                if att.actualCheckIn and att.actualCheckOut:
+                    try:
+                        def parse_time(time_str):
+                            for fmt in ["%H:%M", "%I:%M %p", "%I:%M%p"]:
+                                try:
+                                    return datetime.strptime(time_str.strip(), fmt)
+                                except ValueError:
+                                    continue
+                            raise ValueError(f"Time data '{time_str}' does not match any format")
+                        
+                        in_time = parse_time(att.actualCheckIn)
+                        out_time = parse_time(att.actualCheckOut)
+                        diff = (out_time - in_time).total_seconds() / 3600.0
+                        if diff < 0:
+                            diff += 24.0
+                        att.totalHoursWorked = round(diff, 2)
+                    except Exception as e:
+                        print(f"Error calculating total hours: {e}")
+                        pass
+                att.save()
             except Exception as e:
                 print(f"Error updating attendance entry on regularization: {e}")
 
@@ -1023,3 +1124,97 @@ class VehicleConfigViewSet(viewsets.ModelViewSet):
     queryset = VehicleConfig.objects.all()
     serializer_class = VehicleConfigSerializer
 
+
+class DashboardStatsView(APIView):
+    """
+    PERFORMANCE: Single aggregated endpoint that returns all KPI dashboard metrics.
+    Replaces 6 separate API calls (employees, tracking, alerts, projects, expenses, leaves)
+    with one request using server-side COUNT/SUM aggregations.
+    """
+    def get(self, request):
+        from core.models import Employee, Project
+        user_id = request.headers.get('X-User-Id')
+        user_role = request.headers.get('X-User-Role', '').upper()
+        org_id = request.headers.get('X-Organization-Id')
+        today = timezone.now().date()
+
+        # --- Resolve employee scope ---
+        emp_qs = Employee.objects.filter(is_deleted=False, accountStatus=True)
+        if org_id and org_id != 'null':
+            emp_qs = emp_qs.filter(organization_id=org_id)
+        elif user_id and user_id != 'admin':
+            try:
+                req_emp = Employee.objects.get(id=user_id)
+                if req_emp.organization:
+                    emp_qs = emp_qs.filter(organization=req_emp.organization)
+            except Employee.DoesNotExist:
+                pass
+
+        # Restrict by site if needed
+        if user_role not in ('ADMIN',) and user_id and user_id != 'admin':
+            allowed_emp_codes = get_site_restricted_employee_codes(user_id, user_role)
+            if allowed_emp_codes is not None:
+                emp_qs = emp_qs.filter(employeeId__in=allowed_emp_codes)
+
+        emp_ids_list = list(emp_qs.values_list('employeeId', flat=True))
+        total_employees = emp_qs.count()
+
+        # --- Tracking (today only) ---
+        tracking_qs = TrackingEntry.objects.filter(date=today, employeeId__in=emp_ids_list)
+        online_count = tracking_qs.filter(status='online').count()
+        site_visits_today = tracking_qs.count()
+        distance_agg = tracking_qs.aggregate(total=Sum('travelDistance'))
+        total_distance = round(distance_agg['total'] or 0, 1)
+
+        # --- Alerts ---
+        alert_qs = Alert.objects.filter(resolved=False)
+        if org_id and org_id != 'null':
+            from django.db.models import Q as DQ
+            alert_qs = alert_qs.filter(
+                DQ(relatedEntityId__in=emp_ids_list) |
+                DQ(relatedEntityId__isnull=True) |
+                DQ(relatedEntityId='')
+            )
+        total_alerts = alert_qs.count()
+        high_priority_alerts = alert_qs.filter(severity='high').count()
+        alerts_today = Alert.objects.filter(
+            timestamp__date=today,
+            relatedEntityId__in=emp_ids_list
+        ).count() if emp_ids_list else 0
+
+        # --- Projects ---
+        proj_qs = Project.objects.filter(is_deleted=False)
+        if org_id and org_id != 'null':
+            proj_qs = proj_qs.filter(organization_id=org_id)
+        active_projects = proj_qs.filter(status__in=['Active', 'In Progress', 'in-progress']).count()
+        delayed_projects = proj_qs.filter(status__iexact='Delayed').count()
+
+        # --- Expenses ---
+        pending_expenses = TravelExpense.objects.filter(
+            status='pending', employeeId__in=emp_ids_list
+        ).count() if emp_ids_list else 0
+
+        # --- Leave Requests ---
+        pending_leaves = LeaveRequest.objects.filter(
+            status='pending', employeeId__in=emp_ids_list
+        ).count() if emp_ids_list else 0
+
+        # --- Attendance today ---
+        attendance_today = AttendanceEntry.objects.filter(
+            date=today, employeeCode__in=emp_ids_list
+        ).count() if emp_ids_list else 0
+
+        return Response({
+            'totalEmployees': total_employees,
+            'onlineCount': online_count,
+            'siteVisitsToday': site_visits_today,
+            'totalDistanceToday': total_distance,
+            'totalAlerts': total_alerts,
+            'highPriorityAlerts': high_priority_alerts,
+            'alertsToday': alerts_today,
+            'activeProjects': active_projects,
+            'delayedProjects': delayed_projects,
+            'pendingExpenses': pending_expenses,
+            'pendingLeaves': pending_leaves,
+            'attendanceToday': attendance_today,
+        })

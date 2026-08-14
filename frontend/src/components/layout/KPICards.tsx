@@ -1,9 +1,9 @@
+import { useQuery } from "@tanstack/react-query";
 import { useState, useEffect } from "react";
 import { motion } from "framer-motion";
 import { Users, FolderKanban, MapPin, AlertTriangle, TrendingUp, TrendingDown, Loader2, Route, Receipt, CalendarOff, Clock } from "lucide-react";
 import { useMasterData } from "@/contexts/MasterDataContext";
 
-const API = "";
 
 export interface KPICardProps {
   title: string;
@@ -63,69 +63,54 @@ export function KPICard({ title, value, subtitle, icon, trend, delay = 0, isLoad
 }
 
 export function KPICards() {
-  const [loading, setLoading] = useState(true);
-  const [employeeCount, setEmployeeCount] = useState(0);
-  const [onlineCount, setOnlineCount] = useState(0);
-  const [alertCount, setAlertCount] = useState(0);
-  const [highPriorityAlerts, setHighPriorityAlerts] = useState(0);
-  const [trackingToday, setTrackingToday] = useState(0);
-  const [activeProjects, setActiveProjects] = useState(0);
-  const [distanceToday, setDistanceToday] = useState(0);
-  const [delayedProjects, setDelayedProjects] = useState(0);
-  const [pendingExpenses, setPendingExpenses] = useState(0);
-  const [pendingLeaves, setPendingLeaves] = useState(0);
+  const { roles, rolePermissions } = useMasterData();
+  const userRoleRaw = sessionStorage.getItem("userRole") || "";
+  const isGlobalAdmin = sessionStorage.getItem("isGlobalAdmin") === "true";
+  const orgId = sessionStorage.getItem("organizationId") || "";
+  const userId = sessionStorage.getItem("userId") || "";
 
-  useEffect(() => {
-    const today = new Date().toISOString().split("T")[0];
-    const userRole = sessionStorage.getItem("userRole") || "";
-    const userId = sessionStorage.getItem("userId") || "";
-    const orgId = sessionStorage.getItem("organizationId") || "";
+  // PERFORMANCE: Use React Query to cache dashboard stats globally.
+  // This respects the global 5-minute staleTime so it won't repeatedly fetch
+  // if the user rapidly switches between Dashboard and other tabs.
+  const { data: statsData, isLoading: loading } = useQuery({
+    queryKey: ['dashboard-stats', orgId, userId],
+    queryFn: async () => {
+      const headers = {
+        "Content-Type": "application/json",
+        "X-User-Id": userId,
+        "X-User-Role": userRoleRaw,
+        "X-Organization-Id": orgId,
+      };
+      const res = await fetch(`/api/ops/dashboard-stats/`, { headers });
+      if (!res.ok) return null;
+      return res.json();
+    },
+    refetchInterval: 60 * 1000, // Refetch every 60 seconds to keep Dashboard live
+  });
 
-    const headers = {
-      "Content-Type": "application/json",
-      "X-User-Id": userId,
-      "X-User-Role": userRole,
-      "X-Organization-Id": orgId,
-    };
+  const stats = statsData || {
+    totalEmployees: 0,
+    onlineCount: 0,
+    siteVisitsToday: 0,
+    totalDistanceToday: 0,
+    totalAlerts: 0,
+    highPriorityAlerts: 0,
+    activeProjects: 0,
+    delayedProjects: 0,
+    pendingExpenses: 0,
+    pendingLeaves: 0,
+  };
 
-    Promise.all([
-      fetch(`${API}/api/employees/`, { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
-      fetch(`${API}/api/ops/tracking-entries/?date=${today}`, { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
-      fetch(`${API}/api/ops/alerts/`, { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
-      fetch(`${API}/api/projects/`, { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
-      fetch(`${API}/api/ops/expenses/`, { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
-      fetch(`${API}/api/ops/leave-requests/`, { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
-    ]).then(([employees, tracking, alerts, projects, expenses, leaves]) => {
-      setEmployeeCount(Array.isArray(employees) ? employees.length : 0);
-      const trackingArr = Array.isArray(tracking) ? tracking : [];
-      setOnlineCount(trackingArr.filter((t: any) => t.status === "online").length);
-      setTrackingToday(trackingArr.length);
-      const dist = trackingArr.reduce((sum: number, t: any) => sum + (parseFloat(t.travelDistance) || 0), 0);
-      setDistanceToday(Math.round(dist * 10) / 10);
-      
-      const alertArr = Array.isArray(alerts) ? alerts : [];
-      setAlertCount(alertArr.filter((a: any) => !a.resolved).length);
-      setHighPriorityAlerts(alertArr.filter((a: any) => !a.resolved && a.severity === "high").length);
-      
-      const projArr = Array.isArray(projects) ? projects : [];
-      setActiveProjects(projArr.filter((p: any) => p.status?.toLowerCase() === "active" || p.status?.toLowerCase() === "in-progress").length);
-      setDelayedProjects(projArr.filter((p: any) => p.status?.toLowerCase() === "delayed").length);
-      
-      const expArr = Array.isArray(expenses) ? expenses : [];
-      setPendingExpenses(expArr.filter((e: any) => e.status?.toLowerCase() === "pending").length);
-      
-      const leaveArr = Array.isArray(leaves) ? leaves : [];
-      setPendingLeaves(leaveArr.filter((l: any) => l.status?.toLowerCase() === "pending").length);
-      
-      setLoading(false);
-    });
-  }, []);
+  const { totalEmployees, onlineCount, siteVisitsToday, totalDistanceToday,
+          totalAlerts, highPriorityAlerts, activeProjects, delayedProjects,
+          pendingExpenses, pendingLeaves } = stats;
+
 
   const kpis = [
     {
       title: "Employees Online",
-      value: loading ? "—" : `${onlineCount}/${employeeCount}`,
-      subtitle: `${employeeCount} total registered`,
+      value: loading ? "—" : `${onlineCount}/${totalEmployees}`,
+      subtitle: `${totalEmployees} total registered`,
       icon: <Users className="w-5 h-5" />,
       color: "text-blue-600 dark:text-blue-400",
       bgColor: "bg-blue-500/10",
@@ -140,7 +125,7 @@ export function KPICards() {
     },
     {
       title: "Today's Site Visits",
-      value: loading ? "—" : trackingToday,
+      value: loading ? "—" : siteVisitsToday,
       subtitle: `${onlineCount} currently active`,
       icon: <MapPin className="w-5 h-5" />,
       color: "text-emerald-600 dark:text-emerald-400",
@@ -148,15 +133,15 @@ export function KPICards() {
     },
     {
       title: "Pending Alerts",
-      value: loading ? "—" : alertCount,
+      value: loading ? "—" : totalAlerts,
       subtitle: `${highPriorityAlerts} high priority`,
       icon: <AlertTriangle className="w-5 h-5" />,
-      color: alertCount > 0 ? "text-rose-600 dark:text-rose-400" : "text-muted-foreground",
-      bgColor: alertCount > 0 ? "bg-rose-500/10" : "bg-muted",
+      color: totalAlerts > 0 ? "text-rose-600 dark:text-rose-400" : "text-muted-foreground",
+      bgColor: totalAlerts > 0 ? "bg-rose-500/10" : "bg-muted",
     },
     {
       title: "Total Distance Today",
-      value: loading ? "—" : `${distanceToday} km`,
+      value: loading ? "—" : `${totalDistanceToday} km`,
       subtitle: "Combined team travel",
       icon: <Route className="w-5 h-5" />,
       color: "text-indigo-600 dark:text-indigo-400",
@@ -188,10 +173,8 @@ export function KPICards() {
     },
   ];
 
-  const { roles, rolePermissions } = useMasterData();
-  const userRoleRaw = sessionStorage.getItem("userRole") || "";
-  const isGlobalAdmin = sessionStorage.getItem("isGlobalAdmin") === "true";
-  const orgId = sessionStorage.getItem("organizationId");
+  // Duplicate declarations removed (roles, rolePermissions, userRoleRaw, isGlobalAdmin, orgId)
+
   const isGlobalView = isGlobalAdmin && (!orgId || orgId === "null");
   const isAdmin = isGlobalAdmin || userRoleRaw.toUpperCase() === "ADMIN";
   

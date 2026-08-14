@@ -23,6 +23,7 @@ export function BottomNavigation({ activeTab, onTabChange }: BottomNavigationPro
                  : ["ADMIN", "admin"].includes(rawRole) ? "admin" 
                  : ["WH_MGR"].includes(rawRole) ? "WH_MGR" 
                  : ["MANAGER", "manager", "SR_MGR", "HEAD"].includes(rawRole) ? "manager" 
+                 : ["VENDOR", "vendor"].includes(rawRole) ? "vendor"
                  : "employee";
 
   let modulesEnabled: string[] = [];
@@ -83,6 +84,11 @@ export function BottomNavigation({ activeTab, onTabChange }: BottomNavigationPro
 
     // Explicitly grant employee default tabs
     if (userRole === "employee" && tab.id === "employee-dashboard") {
+      return true;
+    }
+    
+    // Explicitly grant vendor default tabs
+    if (userRole === "vendor" && tab.id === "vendor-portal") {
       return true;
     }
     
@@ -197,6 +203,7 @@ export function BottomNavigation({ activeTab, onTabChange }: BottomNavigationPro
     if (userRole === "superadmin") return "organizations";
     if (userRole === "admin") return "admin-dashboard";
     if (userRole === "manager" || rawRole.toLowerCase() === "regional manager" || rawRole.toLowerCase() === "regional_manager") return "rm-dashboard";
+    if (userRole === "vendor") return "vendor-portal";
     return "employee-dashboard";
   };
 

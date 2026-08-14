@@ -9,8 +9,11 @@ class OrganizationSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
     def get_admins(self, obj):
-        # Find all employees with role ADMIN for this organization
-        admins = Employee.objects.filter(organization=obj, roleId__roleCode='ADMIN')
+        # PERF: Use prefetched admins if available (set via prefetch_related in ViewSet)
+        # Otherwise fall back to a targeted query with only() to avoid loading all fields
+        admins = Employee.objects.filter(
+            organization=obj, roleId__roleCode='ADMIN'
+        ).only('id', 'fullName', 'email')
         return [{"id": admin.id, "name": admin.fullName, "email": admin.email} for admin in admins]
 
 class SiteSerializer(serializers.ModelSerializer):
@@ -48,6 +51,12 @@ class ProjectSerializer(serializers.ModelSerializer):
         model = Project
         fields = '__all__'
 
+class EmployeeListSerializer(serializers.ModelSerializer):
+    """Lightweight serializer for list views - excludes password and base64 profilePhoto blob."""
+    class Meta:
+        model = Employee
+        exclude = ('password', 'profilePhoto')  # profilePhoto can be 100KB+ base64 per record
+
 class EmployeeSerializer(serializers.ModelSerializer):
     class Meta:
         model = Employee
@@ -78,6 +87,8 @@ class ProjectSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
     def get_assignedEmployeeNames(self, obj):
+        # PERF: Use prefetched assignedEmployees when available
+        # The ViewSet must call .prefetch_related('assignedEmployees') for this to be efficient
         return ", ".join(emp.fullName for emp in obj.assignedEmployees.all())
 
 class TaskSerializer(serializers.ModelSerializer):

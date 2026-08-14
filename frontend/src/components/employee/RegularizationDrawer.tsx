@@ -128,6 +128,7 @@ export function RegularizationDrawer({ open, onOpenChange }: RegularizationDrawe
   };
 
   return (
+    <>
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="bottom" className="h-[100dvh] sm:h-full sm:max-w-md w-full p-0 flex flex-col bg-[#f8f9fc] border-none shadow-none z-50" aria-describedby={undefined}>
         {/* Header */}
@@ -330,17 +331,18 @@ export function RegularizationDrawer({ open, onOpenChange }: RegularizationDrawe
           </div>
         )}
       </SheetContent>
-      
-      {/* Custom Material-style Analog Time Picker */}
-      <TimePickerDialog 
-        open={pickerOpen} 
-        onOpenChange={setPickerOpen}
-        value={activeTimeField === 'checkIn' ? checkInTime : checkOutTime}
-        onChange={(val) => {
-          if (activeTimeField === 'checkIn') setCheckInTime(val);
-          else setCheckOutTime(val);
-        }}
-      />
     </Sheet>
+      
+    {/* Custom Material-style Analog Time Picker */}
+    <TimePickerDialog 
+      open={pickerOpen} 
+      onOpenChange={setPickerOpen}
+      value={activeTimeField === 'checkIn' ? checkInTime : checkOutTime}
+      onChange={(val) => {
+        if (activeTimeField === 'checkIn') setCheckInTime(val);
+        else setCheckOutTime(val);
+      }}
+    />
+    </>
   );
 }

@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Eye,
@@ -59,6 +59,7 @@ export function DataTable<T extends { id: string | number }>({
   filterContent,
 }: DataTableProps<T>) {
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [showFilters, setShowFilters] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -66,12 +67,24 @@ export function DataTable<T extends { id: string | number }>({
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [viewMode, setViewMode] = useState<"list" | "grid">("list");
 
+  // PERF: Debounce search input — avoids filtering on every keystroke
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handleSearchChange = useCallback((val: string) => {
+    setSearch(val);
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = setTimeout(() => {
+      setDebouncedSearch(val);
+      setCurrentPage(1);
+    }, 300);
+  }, []);
+  useEffect(() => () => { if (searchTimerRef.current) clearTimeout(searchTimerRef.current); }, []);
+
   const filteredData = useMemo(() => {
     let result = [...data];
 
-    // Search
-    if (search) {
-      const searchLower = search.toLowerCase();
+    // Search — uses debounced value to avoid filtering on every keystroke
+    if (debouncedSearch) {
+      const searchLower = debouncedSearch.toLowerCase();
       result = result.filter((row) =>
         columns.some((col) => {
           const value = getNestedValue(row, col.key as string);
@@ -91,7 +104,7 @@ export function DataTable<T extends { id: string | number }>({
     }
 
     return result;
-  }, [data, search, sortKey, sortDir, columns]);
+  }, [data, debouncedSearch, sortKey, sortDir, columns]);
 
   const paginatedData = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
@@ -152,7 +165,7 @@ export function DataTable<T extends { id: string | number }>({
           <Input
             placeholder={searchPlaceholder}
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => handleSearchChange(e.target.value)}
             className="pl-9 bg-background/50"
           />
         </div>
@@ -203,8 +216,8 @@ export function DataTable<T extends { id: string | number }>({
 
       {/* Table / Grid */}
       {viewMode === "list" ? (
-        <div className="overflow-x-auto">
-          <table className="w-full">
+        <div className="overflow-x-auto -webkit-overflow-scrolling-touch">
+          <table className="w-full" style={{ minWidth: '600px' }}>
           <thead>
             <tr className="bg-muted/50">
               {columns.map((col) => (

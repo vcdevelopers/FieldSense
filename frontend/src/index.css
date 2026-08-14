@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -132,7 +132,7 @@
   }
 
   h1, h2, h3, h4, h5, h6 {
-    font-family: 'Space Grotesk', sans-serif;
+    font-family: 'Inter', sans-serif;
   }
 }
 
@@ -268,5 +268,54 @@
   }
   img.leaflet-tile {
     color: transparent !important;
+  }
+
+  /* ====== RESPONSIVE TABLE UTILITIES ====== */
+  /* Wrap any <table> in this to make it horizontally scrollable on mobile */
+  .table-scroll-container {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    width: 100%;
+  }
+  .table-scroll-container table,
+  .table-scroll-container > div {
+    min-width: 600px;
+  }
+
+  /* ====== RESPONSIVE MODAL UTILITIES ====== */
+  /* Apply to Dialog/Modal content to prevent overflow on small screens */
+  .modal-responsive {
+    max-height: 90dvh;
+    overflow-y: auto;
+    width: 100%;
+    max-width: min(95vw, 640px);
+  }
+
+  /* ====== TOUCH TARGETS ====== */
+  /* Ensure buttons and links have at least 44px tap targets on mobile */
+  @media (max-width: 768px) {
+    button, a[role="button"], [role="menuitem"] {
+      min-height: 40px;
+    }
+    
+    /* Modals should take more width on small screens */
+    [role="dialog"] > div {
+      max-width: 95vw !important;
+      max-height: 92dvh;
+      overflow-y: auto;
+    }
+
+    /* Charts should never overflow their container */
+    .recharts-responsive-container {
+      min-width: 0 !important;
+    }
+  }
+
+  /* ====== SAFE AREA PADDING ====== */
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .pt-safe {
+    padding-top: env(safe-area-inset-top);
   }
 }

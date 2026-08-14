@@ -62,6 +62,7 @@ export const allTabs = [
   { id: "employee-dashboard", label: "Dashboard", icon: Activity, roles: ["employee"] },
   { id: "product-booking", label: "Product Catalog", icon: ShoppingCart, roles: ["admin", "manager", "employee"] },
   { id: "master-setup", label: "Master Setup", icon: Settings, roles: ["admin"] },
+  { id: "vendor-portal", label: "Vendor Portal", icon: PackageCheck, roles: ["vendor"] },
   { id: "sales-executive", label: "Sales Executive", icon: Users, roles: ["admin", "manager"] },
   { id: "employee-portal", label: "Employee Portal", icon: Contact, roles: ["manager", "employee", "WH_MGR"] },
   { id: "inventory-management", label: "Inventory Management", icon: Package, roles: ["admin", "manager", "WH_MGR"] },
@@ -103,6 +104,7 @@ export function TopNavigation({
   const userRole = (isGlobalAdmin && !isImpersonating) ? "superadmin"
                  : ["ADMIN", "admin"].includes(rawRole) ? "admin" 
                  : ["WH_MGR"].includes(rawRole) ? "WH_MGR" 
+                 : ["VENDOR", "vendor"].includes(rawRole) ? "vendor"
                  : ["MANAGER", "manager", "SR_MGR", "HEAD"].includes(rawRole) ? "manager" 
                  : "employee";
 
@@ -164,6 +166,11 @@ export function TopNavigation({
 
     // Explicitly grant employee default tabs
     if (userRole === "employee" && tab.id === "employee-dashboard") {
+      return true;
+    }
+    
+    // Explicitly grant vendor default tabs
+    if (userRole === "vendor" && (tab.id === "vendor-portal" || tab.id === "profile")) {
       return true;
     }
     

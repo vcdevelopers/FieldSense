@@ -6,11 +6,11 @@ class Meeting(models.Model):
     title = models.CharField(max_length=200)
     TYPE_CHOICES = (('internal', 'internal'), ('client', 'client'), ('sales', 'sales'), ('follow-up', 'follow-up'), ('demo', 'demo'), ('audit', 'audit'))
     type = models.CharField(max_length=50, choices=TYPE_CHOICES)
-    date = models.DateField()
+    date = models.DateField(db_index=True)
     startTime = models.TimeField()
     endTime = models.TimeField()
     organizer = models.CharField(max_length=200)
-    organizerId = models.CharField(max_length=50) # Link to Employee ID
+    organizerId = models.CharField(max_length=50, db_index=True) # Link to Employee ID
     attendees = models.JSONField(default=list) # Array of {id, name, type}
     externalGuests = models.JSONField(default=list) # Array of strings
     location = models.CharField(max_length=200)
@@ -31,7 +31,7 @@ class Meeting(models.Model):
     priority = models.CharField(max_length=50, choices=PRIORITY_CHOICES)
     approvalRequired = models.BooleanField(default=False)
     STATUS_CHOICES = (('scheduled', 'scheduled'), ('in-progress', 'in-progress'), ('completed', 'completed'), ('cancelled', 'cancelled'), ('rescheduled', 'rescheduled'))
-    status = models.CharField(max_length=50, choices=STATUS_CHOICES, default='scheduled')
+    status = models.CharField(max_length=50, choices=STATUS_CHOICES, default='scheduled', db_index=True)
     isActive = models.BooleanField(default=True)
     
     actualStartTime = models.DateTimeField(blank=True, null=True)
@@ -63,7 +63,7 @@ class Meeting(models.Model):
 
 class TrackingEntry(models.Model):
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
-    employeeId = models.CharField(max_length=50) # Link to Employee ID
+    employeeId = models.CharField(max_length=50, db_index=True) # Link to Employee ID
     employeeName = models.CharField(max_length=200)
     role = models.CharField(max_length=100)
     currentLocation = models.CharField(max_length=200)
@@ -80,25 +80,30 @@ class TrackingEntry(models.Model):
     reimbursementAmount = models.FloatField(default=0)
     timeSpentOnSite = models.FloatField(default=0)
     STATUS_CHOICES = (('online', 'online'), ('offline', 'offline'), ('idle', 'idle'), ('completed', 'completed'))
-    status = models.CharField(max_length=50, choices=STATUS_CHOICES)
-    date = models.DateField()
+    status = models.CharField(max_length=50, choices=STATUS_CHOICES, db_index=True)
+    date = models.DateField(db_index=True)
     
     # New Fields for Camera
     checkInPhoto = models.TextField(blank=True, null=True)
     checkOutPhoto = models.TextField(blank=True, null=True)
-
     def __str__(self):
         return f"{self.employeeName} - {self.date}"
 
+    class Meta:
+        indexes = [
+            models.Index(fields=['employeeId', 'date'], name='track_emp_date_idx'),
+            models.Index(fields=['date', 'status'], name='track_date_status_idx'),
+        ]
+
 class EmployeeTask(models.Model):
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
-    employeeId = models.CharField(max_length=50) # Link to Employee ID
+    employeeId = models.CharField(max_length=50, db_index=True) # Link to Employee ID
     taskTitle = models.CharField(max_length=200)
     description = models.TextField()
     assignedDate = models.DateField()
-    deadline = models.DateField()
+    deadline = models.DateField(db_index=True)
     STATUS_CHOICES = (('pending', 'pending'), ('in-progress', 'in-progress'), ('completed', 'completed'), ('overdue', 'overdue'))
-    status = models.CharField(max_length=50, choices=STATUS_CHOICES, default='pending')
+    status = models.CharField(max_length=50, choices=STATUS_CHOICES, default='pending', db_index=True)
     completionPercent = models.IntegerField(default=0)
     proofUploaded = models.BooleanField(default=False)
     proofUrl = models.TextField(blank=True, null=True)
@@ -121,6 +126,11 @@ class EmployeeTask(models.Model):
     def __str__(self):
         return self.taskTitle
 
+    class Meta:
+        indexes = [
+            models.Index(fields=['employeeId', 'deadline'], name='task_emp_deadline_idx'),
+            models.Index(fields=['status'], name='task_status_idx'),
+        ]
 class Alert(models.Model):
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     TYPE_CHOICES = (
@@ -147,12 +157,17 @@ class Alert(models.Model):
     def __str__(self):
         return f"{self.type} - {self.severity}"
 
+    class Meta:
+        indexes = [
+            models.Index(fields=['resolved', 'severity'], name='alert_resolved_sev_idx'),
+            models.Index(fields=['timestamp'], name='alert_timestamp_idx'),
+        ]
 class AttendanceEntry(models.Model):
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     employeeName = models.CharField(max_length=200)
-    employeeCode = models.CharField(max_length=50)
+    employeeCode = models.CharField(max_length=50, db_index=True)
     designation = models.CharField(max_length=100)
-    date = models.DateField()
+    date = models.DateField(db_index=True)
     scheduledShift = models.CharField(max_length=100)
     actualCheckIn = models.CharField(max_length=50, blank=True, null=True) # string format time
     actualCheckOut = models.CharField(max_length=50, blank=True, null=True)
@@ -169,9 +184,17 @@ class AttendanceEntry(models.Model):
     checkInLocationLng = models.FloatField(blank=True, null=True)
     checkOutLocationLat = models.FloatField(blank=True, null=True)
     checkOutLocationLng = models.FloatField(blank=True, null=True)
+    
+    isRegularized = models.BooleanField(default=False)
 
     def __str__(self):
         return f"{self.employeeName} - {self.date}"
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['employeeCode', 'date'], name='att_emp_date_idx'),
+            models.Index(fields=['date'], name='att_date_idx'),
+        ]
 
 class GeoFenceAlert(models.Model):
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)

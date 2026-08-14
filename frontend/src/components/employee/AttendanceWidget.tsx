@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Camera, MapPin, CheckCircle2, Clock, X, Navigation, Image as ImageIcon, ChevronLeft, AlertTriangle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { useMasterData } from '@/contexts/MasterDataContext';
 import { AttendanceEntry, PortalEmployee as Employee } from '@/data/sharedTypes';
 import { RegularizationDrawer } from './RegularizationDrawer';
@@ -37,7 +38,14 @@ const WorkTimer = ({ checkInTime, checkOutTime }: { checkInTime?: string | null,
       } else {
         end = new Date(checkOutTime).getTime();
       }
-      setElapsed(Math.max(0, end - start));
+      
+      let diff = end - start;
+      if (diff < 0) {
+        // Assume overnight shift (add 24 hours to end time)
+        diff += 24 * 60 * 60 * 1000;
+      }
+      
+      setElapsed(diff);
       return;
     }
 
@@ -116,8 +124,22 @@ export function AttendanceWidget() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
 
+  const isTimeInFuture = (timeStr: string) => {
+    if (!timeStr) return false;
+    let timeMs = 0;
+    if (timeStr.includes(':') && !timeStr.includes('T')) {
+      const now = new Date();
+      const [hours, minutes] = timeStr.split(':');
+      now.setHours(parseInt(hours, 10), parseInt(minutes, 10), 0, 0);
+      timeMs = now.getTime();
+    } else {
+      timeMs = new Date(timeStr).getTime();
+    }
+    return timeMs > Date.now();
+  };
+
   const isCheckedIn = !!todayEntry?.actualCheckIn;
-  const isCheckedOut = !!todayEntry?.actualCheckOut;
+  const isCheckedOut = !!todayEntry?.actualCheckOut && !isTimeInFuture(todayEntry.actualCheckOut);
 
   useEffect(() => {
     // If modal closes, stop camera
@@ -584,15 +606,24 @@ export function AttendanceWidget() {
             <Clock className="w-6 h-6" />
           </div>
           <div>
-            <h3 className="text-lg font-semibold">Daily Attendance</h3>
+            <div className="flex items-center gap-2">
+              <h3 className="text-lg font-semibold">Daily Attendance</h3>
+              {todayEntry?.isRegularized && (
+                <Badge variant="secondary" className="bg-orange-100 text-orange-700 hover:bg-orange-200 text-[10px] px-1.5 py-0 h-4">
+                  Regularized
+                </Badge>
+              )}
+            </div>
             <p className="text-sm text-muted-foreground">
-              {isCheckedOut 
+              {isLoading 
+                ? "Loading attendance status..." 
+                : isCheckedOut 
                 ? "Attendance completed for today." 
                 : isCheckedIn 
                   ? `Checked in at ${todayEntry?.actualCheckIn}. Ready to wrap up?` 
                   : "Please check in to start your day."}
             </p>
-            {(isCheckedIn || isCheckedOut) && (
+            {!isLoading && (isCheckedIn || isCheckedOut) && (
               <WorkTimer 
                 checkInTime={todayEntry?.actualCheckIn} 
                 checkOutTime={todayEntry?.actualCheckOut} 
@@ -602,22 +633,28 @@ export function AttendanceWidget() {
         </div>
 
         <div className="flex flex-col sm:flex-row items-center gap-3 w-full md:w-auto mt-4 md:mt-0">
-          {!isCheckedIn && (
-            <Button onClick={openCheckInModal} className="w-full sm:w-auto bg-primary text-primary-foreground">
-              <Camera className="w-4 h-4 mr-2 shrink-0" />
-              <span className="whitespace-nowrap">Check In</span>
-            </Button>
-          )}
-          {isCheckedIn && !isCheckedOut && (
-            <Button onClick={openCheckOutModal} variant="outline" className="w-full sm:w-auto border-primary text-primary hover:bg-primary/5">
-              <Camera className="w-4 h-4 mr-2 shrink-0" />
-              <span className="whitespace-nowrap">Check Out</span>
-            </Button>
-          )}
-          {isCheckedOut && (
-            <Button size="lg" variant="outline" disabled className="w-full sm:w-auto">
-              Completed
-            </Button>
+          {isLoading ? (
+            <div className="w-full sm:w-28 h-10 rounded-xl bg-muted animate-pulse"></div>
+          ) : (
+            <>
+              {!isCheckedIn && (
+                <Button onClick={openCheckInModal} className="w-full sm:w-auto bg-primary text-primary-foreground">
+                  <Camera className="w-4 h-4 mr-2 shrink-0" />
+                  <span className="whitespace-nowrap">Check In</span>
+                </Button>
+              )}
+              {isCheckedIn && !isCheckedOut && (
+                <Button onClick={openCheckOutModal} variant="outline" className="w-full sm:w-auto border-primary text-primary hover:bg-primary/5">
+                  <Camera className="w-4 h-4 mr-2 shrink-0" />
+                  <span className="whitespace-nowrap">Check Out</span>
+                </Button>
+              )}
+              {isCheckedOut && (
+                <Button size="lg" variant="outline" disabled className="w-full sm:w-auto">
+                  Completed
+                </Button>
+              )}
+            </>
           )}
           <Button 
             size="lg" 

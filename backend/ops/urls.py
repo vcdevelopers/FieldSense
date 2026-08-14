@@ -4,7 +4,7 @@ from .views import (
     MeetingViewSet, TrackingEntryViewSet, EmployeeTaskViewSet, AlertViewSet,
     AttendanceEntryViewSet, GeoFenceAlertViewSet, LeaveBalanceViewSet, PerformanceMetricViewSet,
     EmployeeWalletViewSet, WithdrawalRequestViewSet, LeaveRequestViewSet, MessageViewSet, TravelExpenseViewSet,
-    RegularizationRequestViewSet, VehicleConfigViewSet
+    RegularizationRequestViewSet, VehicleConfigViewSet, DashboardStatsView
 )
 from .report_views import ReportAPIView
 
@@ -27,5 +27,6 @@ router.register(r'vehicles', VehicleConfigViewSet)
 
 urlpatterns = [
     path('reports/', ReportAPIView.as_view(), name='reports'),
+    path('dashboard-stats/', DashboardStatsView.as_view(), name='dashboard-stats'),
     path('', include(router.urls)),
 ]

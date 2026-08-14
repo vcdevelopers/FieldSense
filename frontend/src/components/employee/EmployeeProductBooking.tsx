@@ -10,16 +10,25 @@ import { Label } from '@/components/ui/label';
 const API = "";
 
 export function EmployeeProductBooking() {
-  const { activeProducts, categories, activeVendors } = useMasterData();
+  const { activeProducts, categories, activeVendors, locations, loadInventoryData } = useMasterData();
+  
+  // PERFORMANCE: Fetch the inventory datasets (products) on demand when the employee opens this tab
+  useEffect(() => {
+    if (loadInventoryData) {
+      loadInventoryData();
+    }
+  }, [loadInventoryData]);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [currentLayoutMode, setCurrentLayoutMode] = useState<'grid' | 'list'>('list');
   const [selectedVendor, setSelectedVendor] = useState<string>('');
+  const [selectedLocation, setSelectedLocation] = useState<string>('');
   const [view, setView] = useState<'list' | 'detail' | 'order' | 'success' | 'history' | 'categories' | 'cart'>('list');
   const [selectedProduct, setSelectedProduct] = useState<any | null>(null);
   
   // cart state
-  const [cart, setCart] = useState<{ product: any, quantity: number, vendorId: string }[]>([]);
+  const [cart, setCart] = useState<{ product: any, quantity: number, vendorId: string, locationId: string }[]>([]);
   
   // order form state
   const [quantity, setQuantity] = useState<number | ''>(1);
@@ -69,11 +78,6 @@ export function EmployeeProductBooking() {
       }
       try {
         let url = `${API}/api/inventory/stock-levels/?productId=${selectedProduct.id}`;
-        if (selectedVendor) {
-          url += `&vendorId=${selectedVendor}`;
-        } else {
-          url += `&vendorId__isnull=true`;
-        }
         
         const res = await fetch(url, {
           headers: {
@@ -86,7 +90,8 @@ export function EmployeeProductBooking() {
           const data = await res.json();
           const list = Array.isArray(data) ? data : (data.results ? data.results : []);
           if (list.length > 0) {
-            setAvailableStock(list[0].quantityAvailable);
+            const totalStock = list.reduce((sum: number, item: any) => sum + (item.quantityAvailable || 0), 0);
+            setAvailableStock(totalStock);
           } else {
             setAvailableStock(0);
           }
@@ -97,7 +102,7 @@ export function EmployeeProductBooking() {
       }
     };
     fetchAvailableStock();
-  }, [selectedProduct, selectedVendor, view]);
+  }, [selectedProduct, selectedVendor, selectedLocation, view]);
 
   useEffect(() => {
     let intervalId: any;
@@ -134,6 +139,7 @@ export function EmployeeProductBooking() {
           quantity: safeQuantity,
           totalPrice: totalPrice,
           vendorId: selectedVendor || null,
+          locationId: selectedLocation || null,
           status: 'pending'
         })
       });
@@ -169,7 +175,7 @@ export function EmployeeProductBooking() {
   const handleAddToCart = () => {
     if (!selectedProduct) return;
     const safeQuantity = typeof quantity === 'number' ? quantity : 1;
-    setCart([...cart, { product: selectedProduct, quantity: safeQuantity, vendorId: selectedVendor || "" }]);
+    setCart([...cart, { product: selectedProduct, quantity: safeQuantity, vendorId: selectedVendor || "", locationId: selectedLocation || "" }]);
     toast.success(`${selectedProduct.name} added to cart!`);
     setView('list');
     setSelectedProduct(null);
@@ -205,6 +211,7 @@ export function EmployeeProductBooking() {
             quantity: item.quantity,
             totalPrice: totalPrice,
             vendorId: item.vendorId || null,
+            locationId: item.locationId || null,
             status: 'pending'
           })
         });
@@ -658,28 +665,12 @@ export function EmployeeProductBooking() {
                 </div>
 
                 <div className="space-y-10 relative z-10 py-10">
-                  <div className="space-y-4">
-                    <Label className="text-xs font-black uppercase tracking-widest text-muted-foreground ml-1">Fulfillment Partner</Label>
-                    <div className="relative">
-                      <select 
-                        value={selectedVendor}
-                        onChange={(e) => setSelectedVendor(e.target.value)}
-                        className="flex h-16 w-full items-center justify-between rounded-2xl border-2 border-white/40 dark:border-white/10 bg-white/50 dark:bg-black/50 backdrop-blur-xl px-6 py-2 text-lg text-foreground font-bold focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/20 focus-visible:border-primary shadow-sm transition-all cursor-pointer appearance-none hover:bg-white/80 dark:hover:bg-black/80"
-                        style={{ backgroundImage: 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' fill=\'none\' viewBox=\'0 0 24 24\' stroke=\'currentColor\'%3E%3Cpath stroke-linecap=\'round\' stroke-linejoin=\'round\' stroke-width=\'2.5\' d=\'M19 9l-7 7-7-7\'%3E%3C/path%3E%3C/svg%3E")', backgroundPosition: 'right 1.5rem center', backgroundRepeat: 'no-repeat', backgroundSize: '1.2em 1.2em' }}
-                      >
-                        <option value="">Direct Corporate Fulfillment</option>
-                        {activeVendors.map(v => (
-                          <option key={v.id} value={v.id}>{v.name}</option>
-                        ))}
-                      </select>
-                    </div>
-                    {availableStock !== null && (
-                      <p className={`text-sm font-bold ${availableStock > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'}`}>
-                        {availableStock} units available
-                      </p>
-                    )}
-                  </div>
-
+                  {availableStock !== null && (
+                    <p className={`text-sm font-bold mt-4 ${availableStock > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'}`}>
+                      {availableStock} units available
+                    </p>
+                  )}
+                  
                   <div className="space-y-4">
                     <Label className="text-xs font-black uppercase tracking-widest text-muted-foreground ml-1">Order Quantity</Label>
                     <div className="relative w-full max-w-xs flex items-center h-16 rounded-2xl border-2 border-white/40 dark:border-white/10 bg-white/50 dark:bg-black/50 backdrop-blur-xl shadow-sm transition-all hover:border-primary/50 focus-within:border-primary focus-within:ring-4 focus-within:ring-primary/20 overflow-hidden">

@@ -152,7 +152,7 @@ class Employee(models.Model):
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, null=True, blank=True)
     is_deleted = models.BooleanField(default=False)
-    employeeId = models.CharField(max_length=50, blank=True, default="")
+    employeeId = models.CharField(max_length=50, blank=True, default="", db_index=True)
     fullName = models.CharField(max_length=200)
     email = models.EmailField(unique=True)
     mobileNumber = models.CharField(max_length=20)
@@ -163,7 +163,7 @@ class Employee(models.Model):
     siteId = models.ForeignKey(Site, on_delete=models.SET_NULL, null=True, blank=True, related_name='primary_employees')
     accessibleSites = models.ManyToManyField(Site, related_name='site_admins', blank=True)
     designation = models.CharField(max_length=100)
-    reportingManager = models.CharField(max_length=50, blank=True, null=True)
+    reportingManager = models.CharField(max_length=50, blank=True, null=True, db_index=True)
     region = models.CharField(max_length=100, blank=True, null=True)
     EMPLOYMENT_TYPES = (('Full-time', 'Full-time'), ('Contract', 'Contract'), ('Intern', 'Intern'))
     employmentType = models.CharField(max_length=50, choices=EMPLOYMENT_TYPES)
@@ -222,6 +222,22 @@ class RolePermission(models.Model):
 
     def __str__(self):
         return f"{self.roleName} - {self.module}"
+
+class UserPermission(models.Model):
+    id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, null=True, blank=True)
+    is_deleted = models.BooleanField(default=False)
+    employeeId = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name='user_permissions')
+    module = models.CharField(max_length=100)
+    view = models.BooleanField(default=False)
+    create = models.BooleanField(default=False)
+    edit = models.BooleanField(default=False)
+    delete = models.BooleanField(default=False)
+    approve = models.BooleanField(default=False)
+    export = models.BooleanField(default=False)
+
+    def __str__(self):
+        return f"{self.employeeId.fullName} - {self.module}"
 
 class ReportingManager(models.Model):
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)

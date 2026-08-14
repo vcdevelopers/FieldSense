@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { useMasterData } from '@/contexts/MasterDataContext';
-import { KPICards } from '@/components/layout/KPICards';
+
 import { Users, AlertTriangle, FolderKanban } from 'lucide-react';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, 
@@ -74,8 +74,7 @@ export function AdminDashboard() {
         </div>
       </div>
 
-      {/* High-level Global KPIs */}
-      <KPICards />
+      {/* High-level Global KPIs are rendered by Index.tsx at the top level */}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mt-6">
         

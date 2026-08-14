@@ -17,30 +17,11 @@ interface Employee {
 }
 
 export function EmployeePortalTab() {
-  const [employees, setEmployees] = useState<Employee[]>([]);
   const [activeLeaves, setActiveLeaves] = useState<any[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedMapEmployee, setSelectedMapEmployee] = useState<string | null>(null);
   
-  const { roles, rolePermissions } = useMasterData();
-
-  // Fetches fresh data from your Django Backend
-  const fetchEmployees = () => {
-    fetch(`/api/employees/`, {
-      method: 'GET',
-      headers: {
-        'Accept': 'application/json',
-      },
-    })
-      .then((response) => {
-        if (!response.ok) throw new Error('Failed to fetch');
-        return response.json();
-      })
-      .then((data) => {
-        setEmployees(data);
-      })
-      .catch((error) => console.error('Error fetching employees from Django:', error));
-  };
+  const { employees, roles, rolePermissions } = useMasterData();
 
   const fetchActiveLeaves = async () => {
     try {
@@ -54,7 +35,6 @@ export function EmployeePortalTab() {
 
   // Run the fetch once when the tab mounts
   useEffect(() => {
-    fetchEmployees();
     fetchActiveLeaves();
   }, []);
 
@@ -154,7 +134,7 @@ export function EmployeePortalTab() {
           onClose={() => setIsModalOpen(false)} 
           onSuccess={() => {
             setIsModalOpen(false);
-            fetchEmployees(); // Automatically refresh the list after a successful save
+            window.location.reload(); // Refresh to pull new employee into context
           }}
         />
       )}

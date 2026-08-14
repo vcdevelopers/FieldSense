@@ -72,7 +72,8 @@ CORS_ALLOW_HEADERS = [
     'x-requested-with',
     'x-user-id',
     'x-user-role',
-] 
+    'x-organization-id',  # Required for tenant isolation / multi-org filtering
+]
 
 ROOT_URLCONF = 'config.urls'
 

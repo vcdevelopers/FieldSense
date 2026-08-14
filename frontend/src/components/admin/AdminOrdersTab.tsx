@@ -14,8 +14,14 @@ export function AdminOrdersTab() {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "pending" | "approved" | "rejected">("all");
   const { toast } = useToast();
-  const { activeProducts } = useMasterData();
-
+  const { activeProducts, locations, activeVendors, loadInventoryData } = useMasterData();
+  
+  // PERFORMANCE: Fetch the inventory datasets (products) on demand
+  useEffect(() => {
+    if (loadInventoryData) {
+      loadInventoryData();
+    }
+  }, [loadInventoryData]);
   const getHeaders = () => ({
     'Content-Type': 'application/json',
     'X-User-Id': sessionStorage.getItem("userId") || "",
@@ -139,6 +145,8 @@ export function AdminOrdersTab() {
           <AnimatePresence>
             {filteredOrders.map((order) => {
               const product = activeProducts?.find(p => p.id === order.productId);
+              const location = locations?.find(l => l.id === order.locationId);
+              const vendor = activeVendors?.find(v => v.id === order.vendorId);
               const orderStatus = order.status || 'pending';
               
               return (
@@ -183,6 +191,8 @@ export function AdminOrdersTab() {
                         <span>Employee ID: <strong className="text-foreground font-medium">{order.employeeId}</strong></span>
                         <span>Quantity: <strong className="text-foreground font-medium">{order.quantity}</strong></span>
                         <span>Total: <strong className="text-primary font-bold">₹{order.totalPrice}</strong></span>
+                        {location && <span>Warehouse: <strong className="text-foreground font-medium">{location.name}</strong></span>}
+                        {vendor && <span>Vendor: <strong className="text-foreground font-medium">{vendor.name}</strong></span>}
                       </div>
                       <div className="flex items-center gap-1 text-xs text-muted-foreground mt-2">
                         <Clock className="w-3 h-3" />

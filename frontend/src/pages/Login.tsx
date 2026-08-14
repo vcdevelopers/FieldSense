@@ -61,6 +61,7 @@ const Login = () => {
       sessionStorage.setItem("organizationId", data.organizationId || "null");
       sessionStorage.setItem("isGlobalAdmin", data.isGlobalAdmin ? "true" : "false");
       sessionStorage.setItem("modulesEnabled", JSON.stringify(data.modulesEnabled || []));
+      sessionStorage.setItem("permissions", JSON.stringify(data.permissions || {}));
       sessionStorage.setItem("trackingEnabled", data.trackingEnabled ? "true" : "false");
       sessionStorage.setItem("defaultDashboard", data.defaultDashboard || "");
       sessionStorage.setItem("isAdminLoggedIn", "true");

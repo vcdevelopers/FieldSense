@@ -167,10 +167,27 @@ export function MeetingsTab() {
   const bypassCheckIn = isManagement || isGlobalAdmin;
 
 
+  const isTimeInFuture = (timeStr: string) => {
+    if (!timeStr) return false;
+    let timeMs = 0;
+    if (timeStr.includes(':') && !timeStr.includes('T')) {
+      const now = new Date();
+      const [hours, minutes] = timeStr.split(':');
+      now.setHours(parseInt(hours, 10), parseInt(minutes, 10), 0, 0);
+      timeMs = now.getTime();
+    } else {
+      timeMs = new Date(timeStr).getTime();
+    }
+    return timeMs > Date.now();
+  };
+
   const userTrackingForToday = trackingEntries.find(t => (t.employeeId === userId || t.employeeId === sessionEmpId) && t.checkInTime.startsWith(today));
   const userAttendanceForToday = attendanceEntries.find(a => (a.employeeCode === userId || a.employeeCode === sessionEmpId || (a as any).employeeId === userId || (a as any).employeeId === sessionEmpId) && a.date === today);
   const hasTrackedCheckIn = !!userTrackingForToday || !!userAttendanceForToday?.actualCheckIn;
-  const hasTrackedCheckOut = !!(userTrackingForToday as any)?.checkOutTime || !!userAttendanceForToday?.actualCheckOut;
+  
+  const hasTrackedCheckOut = 
+    (!!(userTrackingForToday as any)?.checkOutTime && !isTimeInFuture((userTrackingForToday as any).checkOutTime)) || 
+    (!!userAttendanceForToday?.actualCheckOut && !isTimeInFuture(userAttendanceForToday.actualCheckOut));
 
   const todayRegularizations = regularizationRequests.filter(r =>
     (r.employeeId === sessionEmpId || r.employeeId === userId) &&
@@ -179,7 +196,11 @@ export function MeetingsTab() {
   );
 
   const hasRegCheckIn = todayRegularizations.some(r => r.type === 'Check In' || r.type === 'Both');
-  const hasRegCheckOut = todayRegularizations.some(r => r.type === 'Check Out' || r.type === 'Both');
+  // Only consider reg check-out if it's not in the future
+  const hasRegCheckOut = todayRegularizations.some(r => 
+    (r.type === 'Check Out' || r.type === 'Both') && 
+    (!r.requestedTime || (r.requestedTime.includes('-') ? !isTimeInFuture(r.requestedTime.split('-')[1].trim()) : !isTimeInFuture(r.requestedTime)))
+  );
   const hasApprovedRegularizationToday = todayRegularizations.length > 0;
 
   const isCheckedInToday = bypassCheckIn || hasTrackedCheckIn || hasRegCheckIn;

@@ -1,6 +1,8 @@
 from rest_framework import serializers
 from .models import (
-    Category, UOM, Product, Location, Vendor, POSTerminal, POSAlert, ProductOrder, StockLevel
+    Category, UOM, Product, Location, Vendor, POSTerminal, POSAlert, ProductOrder, StockLevel,
+    VendorProduct, PurchaseOrder, PurchaseOrderItem, GoodsReceipt, GoodsReceiptItem,
+    StockTransfer, StockTransferItem, InventoryTransaction
 )
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -24,6 +26,7 @@ class LocationSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 class VendorSerializer(serializers.ModelSerializer):
+    email = serializers.EmailField(required=False, allow_blank=True)
     class Meta:
         model = Vendor
         fields = '__all__'
@@ -46,4 +49,47 @@ class ProductOrderSerializer(serializers.ModelSerializer):
 class StockLevelSerializer(serializers.ModelSerializer):
     class Meta:
         model = StockLevel
+        fields = '__all__'
+
+class VendorProductSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = VendorProduct
+        fields = '__all__'
+
+class PurchaseOrderItemSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PurchaseOrderItem
+        fields = '__all__'
+
+class PurchaseOrderSerializer(serializers.ModelSerializer):
+    items = PurchaseOrderItemSerializer(many=True, read_only=True)
+    class Meta:
+        model = PurchaseOrder
+        fields = '__all__'
+
+class GoodsReceiptItemSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = GoodsReceiptItem
+        fields = '__all__'
+
+class GoodsReceiptSerializer(serializers.ModelSerializer):
+    items = GoodsReceiptItemSerializer(many=True, read_only=True)
+    class Meta:
+        model = GoodsReceipt
+        fields = '__all__'
+
+class StockTransferItemSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = StockTransferItem
+        fields = '__all__'
+
+class StockTransferSerializer(serializers.ModelSerializer):
+    items = StockTransferItemSerializer(many=True, read_only=True)
+    class Meta:
+        model = StockTransfer
+        fields = '__all__'
+
+class InventoryTransactionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = InventoryTransaction
         fields = '__all__'

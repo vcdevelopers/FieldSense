@@ -1,6 +1,7 @@
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from django.db.models import Count, Sum, Avg, Q
+from django.db.models import Count, Sum, Avg, Q, Min
+from django.db import models
 from django.utils import timezone
 import math
 
@@ -39,8 +40,9 @@ class ReportAPIView(APIView):
                 qs = qs.filter(employeeId=emp_id)
             
             total_visits = EmployeeTask.objects.filter(taskType__icontains='visit').count()
-            total_target = qs.aggregate(Sum('targetValue'))['targetValue__sum'] or 0
-            total_achieved = qs.aggregate(Sum('achievementValue'))['achievementValue__sum'] or 0
+            agg = qs.aggregate(total_target=Sum('targetValue'), total_achieved=Sum('achievementValue'))
+            total_target = agg['total_target'] or 0
+            total_achieved = agg['total_achieved'] or 0
             avg_achievement = (total_achieved / total_target * 100) if total_target > 0 else 0
             
             distributors_count = Distributor.objects.count()
@@ -53,21 +55,39 @@ class ReportAPIView(APIView):
             ]
             
             emps = Employee.objects.filter(id=emp_id) if emp_id and emp_id != 'all' else Employee.objects.exclude(roleId__roleName__icontains='admin')
+
+            # PERFORMANCE: Bulk aggregate per employee to avoid N+1 queries
+            emp_ids_list = list(emps.values_list('id', flat=True))
+            
+            # Aggregate targets per employee in one query
+            targets_by_emp = {
+                row['employeeId']: row
+                for row in qs.filter(employeeId__in=emp_ids_list).values('employeeId').annotate(
+                    total_target=Sum('targetValue'),
+                    total_achieved=Sum('achievementValue'),
+                    first_territory=models.Min('territoryId')
+                )
+            }
+            
+            # Bulk count visits per employee
+            visit_counts = {
+                row['employeeId']: row['count']
+                for row in EmployeeTask.objects.filter(
+                    employeeId__in=emp_ids_list, taskType__icontains='visit'
+                ).values('employeeId').annotate(count=Count('id'))
+            }
+            
+            # Prefetch territory names
+            all_territory_ids = [v.get('first_territory') for v in targets_by_emp.values() if v.get('first_territory')]
+            territory_map = {t.id: t.name for t in Territory.objects.filter(id__in=all_territory_ids)}
+
             for emp in emps:
-                emp_targets = qs.filter(employeeId=emp.id)
-                emp_visits = EmployeeTask.objects.filter(employeeId=emp.id, taskType__icontains='visit').count()
-                
-                emp_target = emp_targets.aggregate(Sum('targetValue'))['targetValue__sum'] or 0
-                emp_achieved = emp_targets.aggregate(Sum('achievementValue'))['achievementValue__sum'] or 0
+                emp_agg = targets_by_emp.get(emp.id, {})
+                emp_target = emp_agg.get('total_target') or 0
+                emp_achieved = emp_agg.get('total_achieved') or 0
                 emp_coverage = (emp_achieved / emp_target * 100) if emp_target > 0 else 0
-                
-                territory_name = "Unassigned"
-                if emp_targets.exists():
-                    try:
-                        territory = Territory.objects.get(id=emp_targets.first().territoryId)
-                        territory_name = territory.name
-                    except Territory.DoesNotExist:
-                        pass
+                territory_name = territory_map.get(emp_agg.get('first_territory'), 'Unassigned')
+                emp_visits = visit_counts.get(emp.id, 0)
                 
                 data.append({
                     "empId": emp.employeeId,
@@ -78,6 +98,7 @@ class ReportAPIView(APIView):
                     "achieved": emp_achieved,
                     "coverage": f"{emp_coverage:.1f}%"
                 })
+
 
         elif module == 'employee-portal':
             qs = AttendanceEntry.objects.all()

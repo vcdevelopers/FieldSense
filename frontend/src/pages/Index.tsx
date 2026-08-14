@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, lazy, Suspense } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Settings,
@@ -9,40 +9,54 @@ import {
   FileText,
   UserCircle,
   Package,
+  Loader2,
 } from "lucide-react";
 import { TopNavigation } from "@/components/layout/TopNavigation";
 import { BottomNavigation } from "@/components/layout/BottomNavigation";
 import { KPICards } from "@/components/layout/KPICards";
-import { MasterSetupTab } from "@/components/tabs/MasterSetupTab";
-import { SalesExecutiveTab } from "@/components/tabs/SalesExecutiveTab";
-// FIX: Using curly braces for the Named Export
-import { EmployeePortalTab } from "@/components/tabs/EmployeePortalTab";
-import InventoryManagementTab from "@/components/tabs/InventoryManagementTab";
-import { DailyTrackingTab } from "@/components/tabs/DailyTrackingTab";
-import { AlertsTab } from "@/components/tabs/AlertsTab";
-import { ApprovalsTab } from "@/components/tabs/ApprovalsTab";
-import { CommunicationTab } from "@/components/tabs/CommunicationTab";
-import { MeetingsTab } from "@/components/tabs/MeetingsTab";
-import { ProfileTab } from "@/components/tabs/ProfileTab";
-import { ReportsTab } from "@/components/tabs/ReportsTab";
 import { MasterDataProvider } from "@/contexts/MasterDataContext";
-import { LiveTrackingMap } from "@/components/tracking/LiveTrackingMap";
-import { AdminLiveTracking } from "@/components/tracking/AdminLiveTracking";
-import { ProjectsTab } from "@/components/tabs/ProjectsTab";
-import { DocumentsTab } from "@/components/tabs/DocumentsTab";
-import { PermissionsTab } from "@/components/tabs/PermissionsTab";
-import { OrganizationsTab } from "@/components/tabs/OrganizationsTab";
-import { OrganizationDetailsTab } from "@/components/tabs/OrganizationDetailsTab";
-import { SuperAdminSitesTab } from "@/components/tabs/SuperAdminSitesTab";
-import { SuperAdminModulesTab } from "@/components/tabs/SuperAdminModulesTab";
+import { AdminDashboard } from "@/components/admin/AdminDashboard";
+import { AdminOrdersTab } from "@/components/admin/AdminOrdersTab";
+import { EmployeeDashboard } from "@/components/employee/EmployeeDashboard";
+import { EmployeeProductBooking } from "@/components/employee/EmployeeProductBooking";
 import RMDashboard from "@/components/regional-manager/RMDashboard";
 import RMTeamManagement from "@/components/regional-manager/RMTeamManagement";
 import RMTerritory from "@/components/regional-manager/RMTerritory";
 import RMDistributors from "@/components/regional-manager/RMDistributors";
-import { EmployeeDashboard } from "@/components/employee/EmployeeDashboard";
-import { EmployeeProductBooking } from "@/components/employee/EmployeeProductBooking";
-import { AdminDashboard } from "@/components/admin/AdminDashboard";
-import { AdminOrdersTab } from "@/components/admin/AdminOrdersTab";
+import { AlertsTab } from "@/components/tabs/AlertsTab";
+import { ApprovalsTab } from "@/components/tabs/ApprovalsTab";
+import { ProfileTab } from "@/components/tabs/ProfileTab";
+import { PermissionsTab } from "@/components/tabs/PermissionsTab";
+import { OrganizationDetailsTab } from "@/components/tabs/OrganizationDetailsTab";
+import { SuperAdminSitesTab } from "@/components/tabs/SuperAdminSitesTab";
+import { SuperAdminModulesTab } from "@/components/tabs/SuperAdminModulesTab";
+// FIX: Using curly braces for the Named Export
+import { EmployeePortalTab } from "@/components/tabs/EmployeePortalTab";
+import { DocumentsTab } from "@/components/tabs/DocumentsTab";
+import { ProjectsTab } from "@/components/tabs/ProjectsTab";
+import { AdminLiveTracking } from "@/components/tracking/AdminLiveTracking";
+import { LiveTrackingMap } from "@/components/tracking/LiveTrackingMap";
+import VendorPortalTab from "@/components/tabs/VendorPortalTab";
+
+// PERFORMANCE: Heavy tabs are lazy-loaded — only downloaded when first navigated to.
+// MasterSetupTab=226KB, InventoryManagementTab=209KB, MeetingsTab=93KB, etc.
+const MasterSetupTab = lazy(() => import("@/components/tabs/MasterSetupTab").then(m => ({ default: m.MasterSetupTab })));
+const InventoryManagementTab = lazy(() => import("@/components/tabs/InventoryManagementTab"));
+const DailyTrackingTab = lazy(() => import("@/components/tabs/DailyTrackingTab").then(m => ({ default: m.DailyTrackingTab })));
+const MeetingsTab = lazy(() => import("@/components/tabs/MeetingsTab").then(m => ({ default: m.MeetingsTab })));
+const SalesExecutiveTab = lazy(() => import("@/components/tabs/SalesExecutiveTab").then(m => ({ default: m.SalesExecutiveTab })));
+const OrganizationsTab = lazy(() => import("@/components/tabs/OrganizationsTab").then(m => ({ default: m.OrganizationsTab })));
+const ReportsTab = lazy(() => import("@/components/tabs/ReportsTab").then(m => ({ default: m.ReportsTab })));
+const CommunicationTab = lazy(() => import("@/components/tabs/CommunicationTab").then(m => ({ default: m.CommunicationTab })));
+const RegularizationAdminTab = lazy(() => import("@/components/tabs/RegularizationAdminTab").then(m => ({ default: m.RegularizationAdminTab })));
+
+// Lightweight loading fallback for Suspense
+const TabLoader = () => (
+  <div className="flex items-center justify-center h-48">
+    <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
+  </div>
+);
+
 
 const Index = () => {
   const rawRole = sessionStorage.getItem("userRole");
@@ -59,6 +73,7 @@ const Index = () => {
   const initialTab = userRole === "superadmin" ? "organizations"
                    : userRole === "admin" ? "admin-dashboard" 
                    : (userRole === "manager" || userRole === "regional_manager" || rawRole?.toLowerCase() === "regional manager") ? "rm-dashboard"
+                   : userRole === "vendor" ? "vendor-portal"
                    : "employee-dashboard";
                    
   const [activeTab, setActiveTab] = useState(initialTab);
@@ -147,6 +162,8 @@ const Index = () => {
         return <AdminOrdersTab />;
       case "inventory-management":
         return <InventoryManagementTab />;
+      case "vendor-portal":
+        return <VendorPortalTab />;
       case "my-daily-tracking":
         return <DailyTrackingTab viewMode="self" />;
       case "team-daily-tracking":
@@ -215,7 +232,7 @@ const Index = () => {
 
         <main className="flex-1 overflow-y-auto pt-20 px-2 md:px-4 md:pt-24 pb-6 w-full overflow-x-hidden flex flex-col">
           <div className="max-w-7xl mx-auto h-full w-full flex-1 flex flex-col">
-            {activeTab === "master-setup" && <KPICards />}
+            {(activeTab === "master-setup" || activeTab === "admin-dashboard") && <KPICards />}
 
             <AnimatePresence mode="wait">
               <motion.div
@@ -225,7 +242,10 @@ const Index = () => {
                 exit={{ opacity: 0, y: -20 }}
                 transition={{ duration: 0.3 }}
               >
-                {renderTabContent()}
+                {/* PERFORMANCE: Suspense catches lazy-loaded tabs while their chunk downloads */}
+                <Suspense fallback={<TabLoader />}>
+                  {renderTabContent()}
+                </Suspense>
               </motion.div>
             </AnimatePresence>
           </div>

@@ -544,6 +544,7 @@ export interface AttendanceEntry {
   checkInLocationLng?: number;
   checkOutLocationLat?: number;
   checkOutLocationLng?: number;
+  isRegularized?: boolean;
 }
 
 export interface GeoFenceAlert {

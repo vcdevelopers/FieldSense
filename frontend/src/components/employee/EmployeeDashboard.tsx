@@ -45,6 +45,7 @@ export function EmployeeDashboard() {
     return (R * c);
   };
   const userId = sessionStorage.getItem("userId") || "";
+  const userRole = sessionStorage.getItem("userRole") || "";
 
   // Base Data
   const myTasks = employeeTasks.filter(t => t.assignedTo === userId || t.employeeId === userId);
@@ -164,7 +165,7 @@ export function EmployeeDashboard() {
         />
       </div>
 
-      <AttendanceWidget />
+      {userRole !== 'VENDOR' && <AttendanceWidget />}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <motion.div

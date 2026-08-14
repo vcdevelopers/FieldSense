@@ -126,7 +126,12 @@ export function SalesExecutiveTab({ defaultSubTab }: { defaultSubTab?: string })
     getDistributorNameById,
     roles,
     rolePermissions,
+    loadCrmData,
   } = useMasterData();
+
+  useEffect(() => {
+    loadCrmData();
+  }, [loadCrmData]);
 
   // --- PERMISSION CHECKS ---
   const rawRole = sessionStorage.getItem("userRole") || "employee";
