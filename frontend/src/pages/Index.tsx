@@ -1,54 +1,90 @@
 import { useState, useEffect, lazy, Suspense } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import {
-  Settings,
-  Users,
-  Activity,
-  BarChart3,
-  AlertTriangle,
-  FileText,
-  UserCircle,
-  Package,
-  Loader2,
-} from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { TopNavigation } from "@/components/layout/TopNavigation";
 import { BottomNavigation } from "@/components/layout/BottomNavigation";
 import { KPICards } from "@/components/layout/KPICards";
 import { MasterDataProvider } from "@/contexts/MasterDataContext";
-import { AdminDashboard } from "@/components/admin/AdminDashboard";
-import { AdminOrdersTab } from "@/components/admin/AdminOrdersTab";
-import { EmployeeDashboard } from "@/components/employee/EmployeeDashboard";
-import { EmployeeProductBooking } from "@/components/employee/EmployeeProductBooking";
-import RMDashboard from "@/components/regional-manager/RMDashboard";
-import RMTeamManagement from "@/components/regional-manager/RMTeamManagement";
-import RMTerritory from "@/components/regional-manager/RMTerritory";
-import RMDistributors from "@/components/regional-manager/RMDistributors";
-import { AlertsTab } from "@/components/tabs/AlertsTab";
-import { ApprovalsTab } from "@/components/tabs/ApprovalsTab";
-import { ProfileTab } from "@/components/tabs/ProfileTab";
-import { PermissionsTab } from "@/components/tabs/PermissionsTab";
-import { OrganizationDetailsTab } from "@/components/tabs/OrganizationDetailsTab";
-import { SuperAdminSitesTab } from "@/components/tabs/SuperAdminSitesTab";
-import { SuperAdminModulesTab } from "@/components/tabs/SuperAdminModulesTab";
-// FIX: Using curly braces for the Named Export
-import { EmployeePortalTab } from "@/components/tabs/EmployeePortalTab";
-import { DocumentsTab } from "@/components/tabs/DocumentsTab";
-import { ProjectsTab } from "@/components/tabs/ProjectsTab";
-import { AdminLiveTracking } from "@/components/tracking/AdminLiveTracking";
-import { LiveTrackingMap } from "@/components/tracking/LiveTrackingMap";
-import VendorPortalTab from "@/components/tabs/VendorPortalTab";
+// AnimatePresence & motion are already in a separate 'motion' chunk — safe to import eagerly
+import { motion, AnimatePresence } from "framer-motion";
 
-// PERFORMANCE: Heavy tabs are lazy-loaded — only downloaded when first navigated to.
-// MasterSetupTab=226KB, InventoryManagementTab=209KB, MeetingsTab=93KB, etc.
-const MasterSetupTab = lazy(() => import("@/components/tabs/MasterSetupTab").then(m => ({ default: m.MasterSetupTab })));
+// ─────────────────────────────────────────────────────────────────
+// PERFORMANCE: All tab content is lazy-loaded — only the JS chunk
+// for the active tab is downloaded, dramatically reducing the
+// initial bundle size (main bundle was 839 KB; this reduces it).
+//
+// Tabs NOT lazy-loaded (intentionally eager):
+//   • TopNavigation / BottomNavigation / KPICards — always visible
+//
+// Lazy-loaded (downloaded on first navigation to that tab):
+//   • Every content tab below
+// ─────────────────────────────────────────────────────────────────
+
+// Admin tabs
+const AdminDashboard = lazy(() =>
+  import("@/components/admin/AdminDashboard").then(m => ({ default: m.AdminDashboard })));
+const AdminOrdersTab = lazy(() =>
+  import("@/components/admin/AdminOrdersTab").then(m => ({ default: m.AdminOrdersTab })));
+
+// Employee tabs
+const EmployeeDashboard = lazy(() =>
+  import("@/components/employee/EmployeeDashboard").then(m => ({ default: m.EmployeeDashboard })));
+const EmployeeProductBooking = lazy(() =>
+  import("@/components/employee/EmployeeProductBooking").then(m => ({ default: m.EmployeeProductBooking })));
+
+// Regional Manager tabs
+const RMDashboard = lazy(() => import("@/components/regional-manager/RMDashboard"));
+const RMTeamManagement = lazy(() => import("@/components/regional-manager/RMTeamManagement"));
+const RMTerritory = lazy(() => import("@/components/regional-manager/RMTerritory"));
+const RMDistributors = lazy(() => import("@/components/regional-manager/RMDistributors"));
+
+// Tracking tabs (heavy — Leaflet maps, realtime data)
+const AdminLiveTracking = lazy(() =>
+  import("@/components/tracking/AdminLiveTracking").then(m => ({ default: m.AdminLiveTracking })));
+const LiveTrackingMap = lazy(() =>
+  import("@/components/tracking/LiveTrackingMap").then(m => ({ default: m.LiveTrackingMap })));
+
+// Misc lightweight tabs
+const AlertsTab = lazy(() =>
+  import("@/components/tabs/AlertsTab").then(m => ({ default: m.AlertsTab })));
+const ApprovalsTab = lazy(() =>
+  import("@/components/tabs/ApprovalsTab").then(m => ({ default: m.ApprovalsTab })));
+const ProfileTab = lazy(() =>
+  import("@/components/tabs/ProfileTab").then(m => ({ default: m.ProfileTab })));
+const PermissionsTab = lazy(() =>
+  import("@/components/tabs/PermissionsTab").then(m => ({ default: m.PermissionsTab })));
+const OrganizationDetailsTab = lazy(() =>
+  import("@/components/tabs/OrganizationDetailsTab").then(m => ({ default: m.OrganizationDetailsTab })));
+const SuperAdminSitesTab = lazy(() =>
+  import("@/components/tabs/SuperAdminSitesTab").then(m => ({ default: m.SuperAdminSitesTab })));
+const SuperAdminModulesTab = lazy(() =>
+  import("@/components/tabs/SuperAdminModulesTab").then(m => ({ default: m.SuperAdminModulesTab })));
+const EmployeePortalTab = lazy(() =>
+  import("@/components/tabs/EmployeePortalTab").then(m => ({ default: m.EmployeePortalTab })));
+const DocumentsTab = lazy(() =>
+  import("@/components/tabs/DocumentsTab").then(m => ({ default: m.DocumentsTab })));
+const ProjectsTab = lazy(() =>
+  import("@/components/tabs/ProjectsTab").then(m => ({ default: m.ProjectsTab })));
+const VendorPortalTab = lazy(() => import("@/components/tabs/VendorPortalTab"));
+
+// PERFORMANCE: Heavy tabs — lazy-loaded, only downloaded when first navigated to.
+// MasterSetupTab=226KB, InventoryManagementTab=~38KB, MeetingsTab=94KB, etc.
+const MasterSetupTab = lazy(() =>
+  import("@/components/tabs/MasterSetupTab").then(m => ({ default: m.MasterSetupTab })));
 const InventoryManagementTab = lazy(() => import("@/components/tabs/InventoryManagementTab"));
-const DailyTrackingTab = lazy(() => import("@/components/tabs/DailyTrackingTab").then(m => ({ default: m.DailyTrackingTab })));
-const MeetingsTab = lazy(() => import("@/components/tabs/MeetingsTab").then(m => ({ default: m.MeetingsTab })));
-const SalesExecutiveTab = lazy(() => import("@/components/tabs/SalesExecutiveTab").then(m => ({ default: m.SalesExecutiveTab })));
-const OrganizationsTab = lazy(() => import("@/components/tabs/OrganizationsTab").then(m => ({ default: m.OrganizationsTab })));
-const ReportsTab = lazy(() => import("@/components/tabs/ReportsTab").then(m => ({ default: m.ReportsTab })));
-const CommunicationTab = lazy(() => import("@/components/tabs/CommunicationTab").then(m => ({ default: m.CommunicationTab })));
-const RegularizationAdminTab = lazy(() => import("@/components/tabs/RegularizationAdminTab").then(m => ({ default: m.RegularizationAdminTab })));
+const DailyTrackingTab = lazy(() =>
+  import("@/components/tabs/DailyTrackingTab").then(m => ({ default: m.DailyTrackingTab })));
+const MeetingsTab = lazy(() =>
+  import("@/components/tabs/MeetingsTab").then(m => ({ default: m.MeetingsTab })));
+const SalesExecutiveTab = lazy(() =>
+  import("@/components/tabs/SalesExecutiveTab").then(m => ({ default: m.SalesExecutiveTab })));
+const OrganizationsTab = lazy(() =>
+  import("@/components/tabs/OrganizationsTab").then(m => ({ default: m.OrganizationsTab })));
+const ReportsTab = lazy(() =>
+  import("@/components/tabs/ReportsTab").then(m => ({ default: m.ReportsTab })));
+const CommunicationTab = lazy(() =>
+  import("@/components/tabs/CommunicationTab").then(m => ({ default: m.CommunicationTab })));
+const RegularizationAdminTab = lazy(() =>
+  import("@/components/tabs/RegularizationAdminTab").then(m => ({ default: m.RegularizationAdminTab })));
 
 // Lightweight loading fallback for Suspense
 const TabLoader = () => (

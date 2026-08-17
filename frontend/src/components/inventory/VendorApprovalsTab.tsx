@@ -132,7 +132,7 @@ export function VendorApprovalsTab() {
       key: "vendorId",
       render: (val) => {
         const v = vendors.find(v => v.id === val);
-        return v ? v.name : val;
+        return v ? v.name : String(val);
       }
     },
     { 
@@ -140,7 +140,7 @@ export function VendorApprovalsTab() {
       key: "productId",
       render: (val) => {
         const p = products.find(p => p.id === val);
-        return p ? `${p.name} (${p.sku})` : val;
+        return p ? `${p.name} (${p.sku})` : String(val);
       }
     },
     { header: "Vendor SKU", key: "vendorSku" },

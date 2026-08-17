@@ -75,12 +75,12 @@ export function WarehousesTab() {
     },
     { 
       header: "Current Stock", 
-      key: "id",
+      key: "currentStock", // Changed from 'id' to avoid duplicate keys in DataTable
       render: (_, row) => getWarehouseStock(row.id).toLocaleString()
     },
     { 
       header: "Available Capacity", 
-      key: "id",
+      key: "availableCapacity", // Changed from 'id' to avoid duplicate keys in DataTable
       render: (_, row) => {
         const currentStock = getWarehouseStock(row.id);
         const maxCapacity = row.maxCapacity || 0;

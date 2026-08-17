@@ -119,6 +119,13 @@ export function EmployeeProductBooking() {
   const handleBookProduct = async () => {
     if (!selectedProduct) return;
     const safeQuantity = typeof quantity === 'number' ? quantity : 1;
+    
+    // Prevent ordering if stock is insufficient
+    if (availableStock !== null && safeQuantity > availableStock) {
+      toast.error(`Insufficient stock. Only ${availableStock} units available.`);
+      return;
+    }
+
     setIsSubmitting(true);
     const totalPrice = selectedProduct.sellingPrice * safeQuantity;
     
@@ -372,7 +379,7 @@ export function EmployeeProductBooking() {
                         </div>
                         
                         <div className="flex items-center gap-3 shrink-0">
-                          {c.brochure && (
+                          {(c as any).brochure && (
                             <Button 
                               variant="outline" 
                               size="sm"
@@ -380,7 +387,7 @@ export function EmployeeProductBooking() {
                               onClick={(e) => {
                                 e.stopPropagation();
                                 const link = document.createElement('a');
-                                link.href = c.brochure;
+                                link.href = (c as any).brochure;
                                 link.download = `${c.name}-Brochure.pdf`;
                                 document.body.appendChild(link);
                                 link.click();
@@ -496,7 +503,7 @@ export function EmployeeProductBooking() {
                             </h3>
                             
                             <p className={`text-sm text-muted-foreground ${isGrid ? 'line-clamp-2 mb-6 font-medium leading-relaxed opacity-80' : 'line-clamp-1 mb-1 opacity-90'}`}>
-                              {product.description || "High-quality professional product"}
+                              {(product as any).description || "High-quality professional product"}
                             </p>
                             
                             <div className={isGrid ? "mt-auto flex items-end justify-between gap-2" : "mt-2 flex flex-col items-start gap-2"}>

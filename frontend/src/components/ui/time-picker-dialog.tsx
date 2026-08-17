@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Keyboard } from 'lucide-react';
 
@@ -142,7 +142,8 @@ export function TimePickerDialog({ open, onOpenChange, value, onChange }: TimePi
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="p-0 border-none bg-transparent shadow-none w-auto max-w-none flex justify-center items-center [&>button]:hidden z-[10000]">
+      <DialogContent className="p-0 border-none bg-transparent shadow-none w-auto max-w-none flex justify-center items-center [&>button]:hidden z-[10000]" aria-describedby={undefined}>
+        <DialogTitle className="sr-only">Select Time</DialogTitle>
         <div className="bg-[#f4edf2] rounded-[32px] p-6 w-[320px] shadow-2xl flex flex-col items-center">
           
           <div className="w-full text-left text-sm font-medium text-slate-700 mb-6 px-1">Select time</div>

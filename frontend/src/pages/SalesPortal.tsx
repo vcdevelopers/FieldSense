@@ -45,7 +45,10 @@ import {
 } from "@/components/ui/select";
 import { useMasterData, MasterDataProvider } from "@/contexts/MasterDataContext";
 import { Lead, Customer } from "@/data/sharedTypes";
-import { LiveTrackingMap } from "@/components/tracking/LiveTrackingMap";
+import { lazy, Suspense } from "react";
+import { Loader2 } from "lucide-react";
+const LiveTrackingMap = lazy(() =>
+  import("@/components/tracking/LiveTrackingMap").then(m => ({ default: m.LiveTrackingMap })));
 
 // ============= Types =============
 
@@ -459,7 +462,9 @@ function SalesPortalContent() {
         </div>
       </div>
       
-      <LiveTrackingMap />
+      <Suspense fallback={<div className="flex items-center justify-center h-48"><Loader2 className="w-6 h-6 animate-spin text-muted-foreground" /></div>}>
+        <LiveTrackingMap />
+      </Suspense>
     </div>
   );
 

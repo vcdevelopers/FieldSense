@@ -143,7 +143,7 @@ export default function VendorPortalTab() {
       header: "Product Name", 
       render: (val) => {
         const prod = products.find(p => p.id === val);
-        return prod ? `${prod.name} (${prod.sku})` : val;
+        return prod ? `${prod.name} (${prod.sku})` : String(val);
       }
     },
     { key: "vendorSku", header: "Vendor SKU" },

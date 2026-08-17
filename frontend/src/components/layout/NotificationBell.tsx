@@ -37,7 +37,7 @@ export function NotificationBell({ onNotificationClick, isMuted, onToggleMute }:
   const employeeId = sessionStorage.getItem("employeeId") || "";
   const [dismissedMeetingIds, setDismissedMeetingIds] = useState<string[]>(() => JSON.parse(localStorage.getItem(`dismissedMeetings_${userId}`) || "[]"));
 
-  // Re-fetch when opened, and on interval
+  // PERF: All 3 requests fire in parallel via Promise.all — was previously sequential (3 RTTs → now 1 RTT)
   const fetchAlerts = async () => {
     try {
       const userRole = sessionStorage.getItem("userRole") || "employee";
@@ -45,17 +45,23 @@ export function NotificationBell({ onNotificationClick, isMuted, onToggleMute }:
       const isGlobalAdmin = sessionStorage.getItem("isGlobalAdmin") === "true";
       const canSeeApprovals = isAdminOrManager || isGlobalAdmin;
 
+      const headers = {
+        'X-User-Id': userId,
+        'X-Organization-Id': sessionStorage.getItem("organizationId") || ""
+      };
+
+      // Fire all 3 requests in parallel
+      const [alertsRes, msgRes, meetRes] = await Promise.all([
+        fetch(`${API}/api/ops/alerts/?resolved=False`, { headers }),
+        userId ? fetch(`${API}/api/ops/messages/`, { headers }) : Promise.resolve(null),
+        userId ? fetch(`${API}/api/ops/meetings/`, { headers }) : Promise.resolve(null),
+      ]);
+
       let combinedAlerts: Alert[] = [];
 
-      // 1. Fetch backend global alerts
-      const res = await fetch(`${API}/api/ops/alerts/?resolved=False`, {
-        headers: {
-          'X-User-Id': userId,
-          'X-Organization-Id': sessionStorage.getItem("organizationId") || ""
-        }
-      });
-      if (res.ok) {
-        const data = await res.json();
+      // 1. Process global alerts
+      if (alertsRes.ok) {
+        const data = await alertsRes.json();
         if (Array.isArray(data)) {
           let systemAlerts = [...data.filter(a => !a.resolved)];
           if (!canSeeApprovals) {
@@ -68,61 +74,56 @@ export function NotificationBell({ onNotificationClick, isMuted, onToggleMute }:
         }
       }
 
-      if (userId) {
-        // 2. Fetch unread messages
-        const msgRes = await fetch(`${API}/api/ops/messages/`, { headers: { 'X-User-Id': userId }});
-        if (msgRes.ok) {
-          const json = await msgRes.json();
-          const allMsgs = Array.isArray(json) ? json : (json.results || []);
-          const unreadMsgs = allMsgs.filter((m: any) => m.senderId !== userId && !(Array.isArray(m.readBy) ? m.readBy : []).some((r: any) => r.userId === userId));
-          
-          unreadMsgs.forEach((m: any) => {
+      // 2. Process unread messages
+      if (msgRes && msgRes.ok) {
+        const json = await msgRes.json();
+        const allMsgs = Array.isArray(json) ? json : (json.results || []);
+        const unreadMsgs = allMsgs.filter((m: any) => m.senderId !== userId && !(Array.isArray(m.readBy) ? m.readBy : []).some((r: any) => r.userId === userId));
+        
+        unreadMsgs.forEach((m: any) => {
+          combinedAlerts.push({
+            id: `msg-${m.id}`,
+            type: 'message',
+            message: `New message from ${getEmployeeNameById(m.senderId) || 'someone'}: "${m.content ? (m.content.substring(0,40) + (m.content.length > 40 ? '...' : '')) : ''}"`,
+            timestamp: m.timestamp,
+            severity: 'info',
+            resolved: false,
+            relatedEntityId: m.id,
+            relatedEntityType: 'message',
+            metadata: { senderId: m.senderId, groupName: m.groupName }
+          });
+        });
+      }
+
+      // 3. Process upcoming meetings
+      if (meetRes && meetRes.ok) {
+        const json = await meetRes.json();
+        const allMeets = Array.isArray(json) ? json : (json.results || []);
+        const now = new Date();
+        const activeMeets = allMeets.filter((m: any) => {
+          // startTime is time-only (e.g. "09:00:00"), combine with date
+          const meetingDateTime = m.date && m.startTime ? new Date(`${m.date}T${m.startTime}`) : null;
+          const isFuture = meetingDateTime ? meetingDateTime > now : false;
+          const isScheduled = m.status === 'scheduled' || !m.status;
+          const isAttendee = (m.attendees || []).some((a: any) => a.id === userId || a.id === String(userId));
+          return isFuture && isScheduled && isAttendee;
+        });
+
+        activeMeets.forEach((m: any) => {
+          if (!dismissedMeetingIds.includes(m.id)) {
             combinedAlerts.push({
-              id: `msg-${m.id}`,
-              type: 'message',
-              message: `New message from ${getEmployeeNameById(m.senderId) || 'someone'}: "${m.content ? (m.content.substring(0,40) + (m.content.length > 40 ? '...' : '')) : ''}"`,
-              timestamp: m.timestamp,
+              id: `meet-${m.id}`,
+              type: 'meeting',
+              message: `Meeting: "${m.title}" on ${m.date} at ${m.startTime ? m.startTime.substring(0, 5) : ''}`,
+              timestamp: m.createdAt || new Date().toISOString(),
               severity: 'info',
               resolved: false,
               relatedEntityId: m.id,
-              relatedEntityType: 'message',
-              metadata: { senderId: m.senderId, groupName: m.groupName }
+              relatedEntityType: 'meeting'
             });
-          });
-        }
-
-        // 3. Fetch upcoming new meetings
-        const meetRes = await fetch(`${API}/api/ops/meetings/`, { headers: { 'X-User-Id': userId }});
-        if (meetRes.ok) {
-          const json = await meetRes.json();
-          const allMeets = Array.isArray(json) ? json : (json.results || []);
-          const now = new Date();
-          const activeMeets = allMeets.filter((m: any) => {
-            // startTime is time-only (e.g. "09:00:00"), combine with date
-            const meetingDateTime = m.date && m.startTime ? new Date(`${m.date}T${m.startTime}`) : null;
-            const isFuture = meetingDateTime ? meetingDateTime > now : false;
-            const isScheduled = m.status === 'scheduled' || !m.status;
-            const isAttendee = (m.attendees || []).some((a: any) => a.id === userId || a.id === String(userId));
-            return isFuture && isScheduled && isAttendee;
-          });
-
-          activeMeets.forEach((m: any) => {
-            if (!dismissedMeetingIds.includes(m.id)) {
-              combinedAlerts.push({
-                id: `meet-${m.id}`,
-                type: 'meeting',
-                message: `Meeting: "${m.title}" on ${m.date} at ${m.startTime ? m.startTime.substring(0, 5) : ''}`,
-                timestamp: m.createdAt || new Date().toISOString(),
-                severity: 'info',
-                resolved: false,
-                relatedEntityId: m.id,
-                relatedEntityType: 'meeting'
-              });
-            }
-          });
-        }
+          }
+        });
       }
-
 
       // Sort by timestamp desc
       combinedAlerts.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
