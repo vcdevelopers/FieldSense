@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Camera, MapPin, CheckCircle2, Clock, X, Navigation, Image as ImageIcon, ChevronLeft, AlertTriangle } from 'lucide-react';
+import { Camera, MapPin, CheckCircle2, Clock, X, Navigation, Image as ImageIcon, ChevronLeft, AlertTriangle, SwitchCamera } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useMasterData } from '@/contexts/MasterDataContext';
@@ -10,6 +10,12 @@ import { RegularizationDrawer } from './RegularizationDrawer';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
 import { useTransparentLogo } from '@/hooks/useTransparentLogo';
+import {
+  useCamera,
+  shouldMirrorCamera,
+  isVideoElementReadyForCapture,
+  hasLiveVideoTrack,
+} from '@/hooks/useCamera';
 
 const WorkTimer = ({ checkInTime, checkOutTime }: { checkInTime?: string | null, checkOutTime?: string | null }) => {
   const [elapsed, setElapsed] = useState(0);
@@ -115,14 +121,26 @@ export function AttendanceWidget() {
   const [isRegularizationOpen, setIsRegularizationOpen] = useState(false);
   const [mode, setMode] = useState<"checkIn" | "checkOut">("checkIn");
   const [photoData, setPhotoData] = useState<string | null>(null);
-  const [cameraError, setCameraError] = useState<string | null>(null);
   const logoSrc = useTransparentLogo();
   const [locationData, setLocationData] = useState<{lat: number, lng: number, address?: string} | null>(null);
   const [isLocating, setIsLocating] = useState(false);
   
-  const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [stream, setStream] = useState<MediaStream | null>(null);
+  const {
+    videoRef,
+    stream,
+    facingMode,
+    isInitializing: isCameraInitializing,
+    isReady: isCameraReady,
+    canSwitchCamera,
+    error: cameraError,
+    startCamera,
+    stopCamera,
+    switchCamera,
+  } = useCamera({
+    defaultFacingMode: "user",
+    onError: (msg) => toast.error(msg),
+  });
 
   const isTimeInFuture = (timeStr: string) => {
     if (!timeStr) return false;
@@ -142,18 +160,10 @@ export function AttendanceWidget() {
   const isCheckedOut = !!todayEntry?.actualCheckOut && !isTimeInFuture(todayEntry.actualCheckOut);
 
   useEffect(() => {
-    // If modal closes, stop camera
-    if (!isModalOpen && stream) {
-      stream.getTracks().forEach(track => track.stop());
-      setStream(null);
+    if (!isModalOpen) {
+      stopCamera();
     }
-  }, [isModalOpen, stream]);
-
-  useEffect(() => {
-    if (videoRef.current && stream) {
-      videoRef.current.srcObject = stream;
-    }
-  }, [stream, isModalOpen]);
+  }, [isModalOpen, stopCamera]);
 
   // Only show if attendance is required
   if (!currentEmployee?.attendanceRequired) {
@@ -175,32 +185,12 @@ export function AttendanceWidget() {
     );
   }
 
-  const startCamera = async () => {
-    setCameraError(null);
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setCameraError("Camera is not supported in this browser.");
-        toast.error("Camera is not supported in this browser.");
-        return;
-      }
-      const mediaStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
-      setStream(mediaStream);
-      if (videoRef.current) {
-        videoRef.current.srcObject = mediaStream;
-      }
-    } catch (err: any) {
-      console.error("Camera error:", err);
-      setCameraError(err.message || "Could not access camera. Please check permissions.");
-      toast.error("Could not access camera. Please check permissions or device.");
-    }
-  };
-
   const capturePhoto = () => {
     if (videoRef.current && canvasRef.current) {
       const video = videoRef.current;
       const canvas = canvasRef.current;
       
-      if (!video.videoWidth || !video.videoHeight) {
+      if (!isCameraReady || !hasLiveVideoTrack(stream) || !isVideoElementReadyForCapture(video)) {
         toast.error("Camera is still initializing, please wait.");
         return;
       }
@@ -231,8 +221,10 @@ export function AttendanceWidget() {
 
       const ctx = canvas.getContext('2d');
       if (ctx) {
-        ctx.translate(canvas.width, 0);
-        ctx.scale(-1, 1);
+        if (shouldMirrorCamera(facingMode)) {
+          ctx.translate(canvas.width, 0);
+          ctx.scale(-1, 1);
+        }
         ctx.drawImage(video, sx, sy, sWidth, sHeight, 0, 0, canvas.width, canvas.height);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         
@@ -315,10 +307,7 @@ export function AttendanceWidget() {
             const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
             setPhotoData(dataUrl);
             // Stop stream after capture to save resources
-            if (stream) {
-              stream.getTracks().forEach(track => track.stop());
-              setStream(null);
-            }
+            stopCamera();
           });
         });
       }
@@ -327,7 +316,7 @@ export function AttendanceWidget() {
 
   const retakePhoto = () => {
     setPhotoData(null);
-    startCamera();
+    startCamera(facingMode);
   };
 
   const getLocation = () => {
@@ -391,7 +380,7 @@ export function AttendanceWidget() {
     setPhotoData(null);
     setLocationData(null);
     setIsModalOpen(true);
-    startCamera();
+    startCamera("user");
     getLocation();
   };
 
@@ -400,7 +389,7 @@ export function AttendanceWidget() {
     setPhotoData(null);
     setLocationData(null);
     setIsModalOpen(true);
-    startCamera();
+    startCamera("user");
     getLocation();
   };
 
@@ -671,11 +660,40 @@ export function AttendanceWidget() {
       {isModalOpen && typeof window !== 'undefined' && createPortal(
           <div className="fixed inset-0 z-[9999] bg-black flex flex-col m-0 p-0 overflow-hidden">
             {/* Header */}
-            <div className="h-14 bg-primary flex items-center px-4 shrink-0 text-primary-foreground gap-4 z-10 relative pt-safe border-b border-white/10 shadow-sm">
-              <button onClick={() => setIsModalOpen(false)} className="p-2 -ml-2 rounded-full hover:bg-white/10 transition-colors">
-                <ChevronLeft className="w-6 h-6" />
-              </button>
-              <span className="font-medium text-lg tracking-tight">Camera</span>
+            <div className="h-14 bg-primary flex items-center justify-between px-4 shrink-0 text-primary-foreground z-10 relative pt-safe border-b border-white/10 shadow-sm">
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  aria-label="Close camera"
+                  onClick={() => {
+                    stopCamera();
+                    setIsModalOpen(false);
+                  }}
+                  className="p-2 -ml-2 rounded-full hover:bg-white/10 transition-colors"
+                >
+                  <ChevronLeft className="w-6 h-6" />
+                </button>
+                <span className="font-medium text-lg tracking-tight">Camera</span>
+              </div>
+              {!photoData && (
+                <button
+                  type="button"
+                  aria-label={facingMode === "user" ? "Switch to rear camera" : "Switch to front camera"}
+                  title={
+                    !canSwitchCamera
+                      ? "Only one camera detected"
+                      : facingMode === "user"
+                      ? "Switch to rear camera"
+                      : "Switch to front camera"
+                  }
+                  disabled={isCameraInitializing || !canSwitchCamera}
+                  onClick={() => switchCamera()}
+                  className="p-2 rounded-full hover:bg-white/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 text-xs font-medium"
+                >
+                  <SwitchCamera className="w-5 h-5" />
+                  <span className="hidden sm:inline">{facingMode === "user" ? "Front" : "Back"}</span>
+                </button>
+              )}
             </div>
             
             {/* Camera Area */}
@@ -687,20 +705,20 @@ export function AttendanceWidget() {
                     autoPlay 
                     playsInline 
                     muted 
-                    className="absolute inset-0 w-full h-full object-cover -scale-x-100"
+                    className={`absolute inset-0 w-full h-full object-cover ${shouldMirrorCamera(facingMode) ? '-scale-x-100' : ''}`}
                   />
-                  {!stream && (
+                  {(!stream || !isCameraReady || cameraError) && (
                     <div className="absolute inset-0 flex flex-col items-center justify-center text-white/50 bg-black/80 z-20">
                       {cameraError ? (
                         <>
                           <AlertTriangle className="w-8 h-8 mb-2 text-red-500" />
                           <span className="text-sm px-6 text-center text-red-400">{cameraError}</span>
-                          <Button variant="outline" size="sm" onClick={startCamera} className="mt-4 border-white/20 text-white hover:bg-white/10">Retry</Button>
+                          <Button variant="outline" size="sm" onClick={() => startCamera(facingMode)} className="mt-4 border-white/20 text-white hover:bg-white/10">Retry</Button>
                         </>
                       ) : (
                         <>
                           <Camera className="w-8 h-8 mb-2 animate-pulse" />
-                          <span className="text-sm">Initializing camera...</span>
+                          <span className="text-sm">{isCameraInitializing ? "Initializing camera..." : "Preparing camera frame..."}</span>
                         </>
                       )}
                     </div>
@@ -736,7 +754,13 @@ export function AttendanceWidget() {
                   
                   {/* Capture Button Overlay */}
                   <div className="absolute bottom-8 left-0 right-0 flex justify-center z-10">
-                     <button onClick={capturePhoto} disabled={!stream} className="w-16 h-16 rounded-full border-2 border-white bg-transparent flex items-center justify-center hover:bg-white/10 transition-colors">
+                     <button
+                       type="button"
+                       aria-label="Capture photo"
+                       onClick={capturePhoto}
+                       disabled={!stream || !isCameraReady || isCameraInitializing || !!cameraError}
+                       className="w-16 h-16 rounded-full border-2 border-white bg-transparent flex items-center justify-center hover:bg-white/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                     >
                        <div className="w-12 h-12 bg-white/30 rounded-full flex items-center justify-center backdrop-blur-sm">
                          <Camera className="w-6 h-6 text-white" />
                        </div>

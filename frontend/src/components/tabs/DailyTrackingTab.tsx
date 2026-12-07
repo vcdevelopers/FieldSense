@@ -955,31 +955,31 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
       {/* Proof Images Modal */}
       {proofModalData && (
         <Dialog open={!!proofModalData} onOpenChange={(open) => !open && setProofModalData(null)}>
-          <DialogContent className="max-w-2xl bg-white border-0 shadow-2xl p-6">
-            <DialogHeader>
-              <DialogTitle className="text-xl font-display font-bold">Attendance Proofs - {proofModalData.employeeName}</DialogTitle>
+          <DialogContent className="w-[95vw] max-w-2xl max-h-[90dvh] overflow-y-auto bg-white border-0 shadow-2xl p-4 sm:p-6">
+            <DialogHeader className="pr-8">
+              <DialogTitle className="text-lg sm:text-xl font-display font-bold">Attendance Proofs - {proofModalData.employeeName}</DialogTitle>
             </DialogHeader>
-            <div className="flex flex-col md:flex-row gap-6 justify-center items-center mt-4">
+            <div className="flex flex-col md:flex-row gap-4 sm:gap-6 justify-center items-center md:items-start mt-2 sm:mt-4">
               {proofModalData.checkIn ? (
-                <div className="flex flex-col items-center gap-2">
-                  <span className="font-semibold text-sm text-muted-foreground uppercase tracking-wider">Check-In Photo</span>
-                  <img src={proofModalData.checkIn} className="w-full max-w-[280px] h-auto rounded-lg shadow-md border border-border" alt="Check In" />
+                <div className="flex flex-col items-center gap-2 w-full md:w-1/2">
+                  <span className="font-semibold text-xs sm:text-sm text-muted-foreground uppercase tracking-wider">Check-In Photo</span>
+                  <img src={proofModalData.checkIn} className="w-full max-w-[260px] max-h-[55dvh] object-contain rounded-lg shadow-md border border-border bg-black/5" alt="Check In" />
                 </div>
               ) : (
-                <div className="flex flex-col items-center gap-2 text-muted-foreground">
-                  <span className="font-semibold text-sm uppercase tracking-wider">Check-In Photo</span>
-                  <div className="w-[280px] h-[373px] flex items-center justify-center bg-muted/50 border border-dashed rounded-lg">No Check-In Photo</div>
+                <div className="flex flex-col items-center gap-2 text-muted-foreground w-full md:w-1/2">
+                  <span className="font-semibold text-xs sm:text-sm uppercase tracking-wider">Check-In Photo</span>
+                  <div className="w-full max-w-[260px] h-[220px] sm:h-[320px] flex items-center justify-center bg-muted/50 border border-dashed rounded-lg text-sm">No Check-In Photo</div>
                 </div>
               )}
               {proofModalData.checkOut ? (
-                <div className="flex flex-col items-center gap-2">
-                  <span className="font-semibold text-sm text-muted-foreground uppercase tracking-wider">Check-Out Photo</span>
-                  <img src={proofModalData.checkOut} className="w-full max-w-[280px] h-auto rounded-lg shadow-md border border-border" alt="Check Out" />
+                <div className="flex flex-col items-center gap-2 w-full md:w-1/2">
+                  <span className="font-semibold text-xs sm:text-sm text-muted-foreground uppercase tracking-wider">Check-Out Photo</span>
+                  <img src={proofModalData.checkOut} className="w-full max-w-[260px] max-h-[55dvh] object-contain rounded-lg shadow-md border border-border bg-black/5" alt="Check Out" />
                 </div>
               ) : (
-                <div className="flex flex-col items-center gap-2 text-muted-foreground">
-                  <span className="font-semibold text-sm uppercase tracking-wider">Check-Out Photo</span>
-                  <div className="w-[280px] h-[373px] flex items-center justify-center bg-muted/50 border border-dashed rounded-lg">No Check-Out Photo</div>
+                <div className="flex flex-col items-center gap-2 text-muted-foreground w-full md:w-1/2">
+                  <span className="font-semibold text-xs sm:text-sm uppercase tracking-wider">Check-Out Photo</span>
+                  <div className="w-full max-w-[260px] h-[220px] sm:h-[320px] flex items-center justify-center bg-muted/50 border border-dashed rounded-lg text-sm">No Check-Out Photo</div>
                 </div>
               )}
             </div>
