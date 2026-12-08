@@ -76,7 +76,6 @@ export function AddEmployeeModal({ onClose, onSuccess, initialData, requestId }:
       });
 
       if (response.ok) {
-        const responseData = await response.json();
         if (requestId) {
           // Mark the request as approved
           try {
@@ -88,24 +87,6 @@ export function AddEmployeeModal({ onClose, onSuccess, initialData, requestId }:
           } catch (e) {
             console.error("Failed to approve request", e);
           }
-        }
-
-        // Post a New Employee Notification
-        try {
-          await fetch(`${API}/api/ops/alerts/`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              type: "tracking_update",
-              message: `New Employee Registered: ${payload.fullName} (${responseData.employeeId || 'New'})`,
-              severity: "low",
-              resolved: false,
-              relatedEntityId: responseData.employeeId || 'unknown',
-              relatedEntityType: "employee"
-            })
-          });
-        } catch (e) {
-          console.error("Failed to create alert", e);
         }
 
         toast({

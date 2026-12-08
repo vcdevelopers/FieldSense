@@ -26,9 +26,6 @@ export function CategoriesTab() {
 
   const getHeaders = () => ({
     'Content-Type': 'application/json',
-    'X-User-Id': sessionStorage.getItem("userId") || "",
-    'X-User-Role': sessionStorage.getItem("userRole") || "",
-    'X-Organization-Id': sessionStorage.getItem("organizationId") || "",
   });
 
   const getCategoryName = (id: string) => categories.find(c => c.id === id)?.name || id;
@@ -93,7 +90,7 @@ export function CategoriesTab() {
     if (!confirm("Are you sure you want to delete this category?")) return;
     
     try {
-      const BASE_INV = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api/inventory` : `/api/inventory`;
+      const BASE_INV = "/api/inventory";
       const res = await fetch(`${BASE_INV}/categories/${id}/`, {
         method: 'DELETE',
         headers: getHeaders(),
@@ -116,7 +113,7 @@ export function CategoriesTab() {
     }
 
     try {
-      const BASE_INV = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api/inventory` : `/api/inventory`;
+      const BASE_INV = "/api/inventory";
       const isEdit = modalMode === "edit";
       const url = isEdit ? `${BASE_INV}/categories/${selectedCategory?.id}/` : `${BASE_INV}/categories/`;
       

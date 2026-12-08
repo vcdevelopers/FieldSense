@@ -1,3 +1,4 @@
+from django.contrib.auth.hashers import make_password
 from django.db import models
 from core.models import generate_uuid
 
@@ -83,6 +84,10 @@ class Location(models.Model):
     def __str__(self):
         return self.name
 
+def unusable_vendor_password():
+    return make_password(None)
+
+
 class Vendor(models.Model):
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     organization = models.ForeignKey('core.Organization', on_delete=models.CASCADE, null=True, blank=True)
@@ -92,7 +97,7 @@ class Vendor(models.Model):
     contactPerson = models.CharField(max_length=200)
     phone = models.CharField(max_length=20)
     email = models.EmailField()
-    password = models.CharField(max_length=128, default='Vendor@123')
+    password = models.CharField(max_length=128, default=unusable_vendor_password)
     address = models.TextField()
     gstId = models.CharField(max_length=50)
     creditLimit = models.FloatField(default=0)

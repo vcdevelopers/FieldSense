@@ -1,18 +1,22 @@
 from django.core.management.base import BaseCommand
 from core.models import Role, Employee
+from core.services.password_service import hash_password
 from datetime import date
+import getpass
 
 class Command(BaseCommand):
     help = 'Seeds the database with a Superadmin Role and a Superadmin Employee'
 
     def add_arguments(self, parser):
         parser.add_argument('--email', type=str, default='admin@example.com', help='Admin email address')
-        parser.add_argument('--password', type=str, default='Admin@123', help='Admin password')
+        parser.add_argument('--password', type=str, default=None, help='Admin password (prompted if omitted)')
         parser.add_argument('--name', type=str, default='Super Admin', help='Admin full name')
 
     def handle(self, *args, **kwargs):
         email = kwargs['email']
         password = kwargs['password']
+        if not password:
+            password = getpass.getpass('Admin password: ')
         name = kwargs['name']
 
         # 1. Ensure the ADMIN role exists
@@ -41,7 +45,7 @@ class Command(BaseCommand):
             fullName=name,
             email=email,
             mobileNumber='0000000000',
-            password=password, # In a real app, hash this. Lovable Ops Hub uses plaintext passwords currently.
+            password=hash_password(password),
             roleId=role,
             designation='System Administrator',
             employmentType='Full-time',
@@ -52,5 +56,4 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS(f"Successfully created Superadmin!"))
         self.stdout.write(self.style.SUCCESS(f"Email: {email}"))
-        self.stdout.write(self.style.SUCCESS(f"Password: {password}"))
         self.stdout.write(self.style.SUCCESS(f"Employee ID: {admin_employee.employeeId}"))

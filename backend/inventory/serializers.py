@@ -5,91 +5,135 @@ from .models import (
     StockTransfer, StockTransferItem, InventoryTransaction
 )
 
-class CategorySerializer(serializers.ModelSerializer):
+class InventorySerializer(serializers.ModelSerializer):
+    def get_fields(self):
+        fields = super().get_fields()
+        view = self.context.get("view")
+        if view is not None and "purchaseOrder" in fields and fields["purchaseOrder"].queryset is not None:
+            fields["purchaseOrder"].queryset = fields["purchaseOrder"].queryset.filter(
+                organization_id=view.ctx.organization_id,
+            )
+        if "organization" in fields:
+            fields["organization"].read_only = True
+            fields["organization"].required = False
+        return fields
+
+
+class CategorySerializer(InventorySerializer):
     class Meta:
         model = Category
         fields = '__all__'
 
-class UOMSerializer(serializers.ModelSerializer):
+class UOMSerializer(InventorySerializer):
     class Meta:
         model = UOM
         fields = '__all__'
 
-class ProductSerializer(serializers.ModelSerializer):
+class ProductSerializer(InventorySerializer):
     class Meta:
         model = Product
         fields = '__all__'
 
-class LocationSerializer(serializers.ModelSerializer):
+class LocationSerializer(InventorySerializer):
     class Meta:
         model = Location
         fields = '__all__'
 
-class VendorSerializer(serializers.ModelSerializer):
-    email = serializers.EmailField(required=False, allow_blank=True)
+class BookingLocationSerializer(InventorySerializer):
+    class Meta:
+        model = Location
+        fields = ("id", "name", "type", "status")
+
+
+class VendorSerializer(InventorySerializer):
     class Meta:
         model = Vendor
         fields = '__all__'
+        read_only_fields = ("user", "createdBy", "updatedBy")
+        extra_kwargs = {'password': {'write_only': True, 'required': False, 'trim_whitespace': False}}
 
-class POSTerminalSerializer(serializers.ModelSerializer):
+    def validate_password(self, value):
+        if len(value) < 8 or value == "Vendor@123":
+            raise serializers.ValidationError("Set a unique password of at least eight characters.")
+        return value
+
+
+class BookingVendorSerializer(InventorySerializer):
+    class Meta:
+        model = Vendor
+        fields = ("id", "name", "linkedWarehouse", "status")
+
+
+class POSTerminalSerializer(InventorySerializer):
     class Meta:
         model = POSTerminal
         fields = '__all__'
 
-class POSAlertSerializer(serializers.ModelSerializer):
+class POSAlertSerializer(InventorySerializer):
     class Meta:
         model = POSAlert
         fields = '__all__'
 
-class ProductOrderSerializer(serializers.ModelSerializer):
+class ProductOrderSerializer(InventorySerializer):
+    quantity = serializers.IntegerField(min_value=1)
+
     class Meta:
         model = ProductOrder
         fields = '__all__'
+        read_only_fields = ("employeeId", "totalPrice")
 
-class StockLevelSerializer(serializers.ModelSerializer):
+class StockLevelSerializer(InventorySerializer):
     class Meta:
         model = StockLevel
         fields = '__all__'
+        read_only_fields = ('quantityReserved',)
 
-class VendorProductSerializer(serializers.ModelSerializer):
+class VendorProductSerializer(InventorySerializer):
     class Meta:
         model = VendorProduct
         fields = '__all__'
+        extra_kwargs = {'vendorId': {'required': False}}
 
-class PurchaseOrderItemSerializer(serializers.ModelSerializer):
+class PurchaseOrderItemSerializer(InventorySerializer):
     class Meta:
         model = PurchaseOrderItem
         fields = '__all__'
+        read_only_fields = ("purchaseOrder",)
 
-class PurchaseOrderSerializer(serializers.ModelSerializer):
+class PurchaseOrderSerializer(InventorySerializer):
     items = PurchaseOrderItemSerializer(many=True, read_only=True)
     class Meta:
         model = PurchaseOrder
         fields = '__all__'
+        read_only_fields = ("createdBy",)
 
-class GoodsReceiptItemSerializer(serializers.ModelSerializer):
+class GoodsReceiptItemSerializer(InventorySerializer):
     class Meta:
         model = GoodsReceiptItem
         fields = '__all__'
+        read_only_fields = ("goodsReceipt",)
 
-class GoodsReceiptSerializer(serializers.ModelSerializer):
+class GoodsReceiptSerializer(InventorySerializer):
     items = GoodsReceiptItemSerializer(many=True, read_only=True)
     class Meta:
         model = GoodsReceipt
         fields = '__all__'
+        read_only_fields = ("receivedBy",)
 
-class StockTransferItemSerializer(serializers.ModelSerializer):
+class StockTransferItemSerializer(InventorySerializer):
     class Meta:
         model = StockTransferItem
         fields = '__all__'
+        read_only_fields = ("stockTransfer",)
 
-class StockTransferSerializer(serializers.ModelSerializer):
+class StockTransferSerializer(InventorySerializer):
     items = StockTransferItemSerializer(many=True, read_only=True)
     class Meta:
         model = StockTransfer
         fields = '__all__'
+        read_only_fields = ("requestedBy",)
 
-class InventoryTransactionSerializer(serializers.ModelSerializer):
+class InventoryTransactionSerializer(InventorySerializer):
     class Meta:
         model = InventoryTransaction
         fields = '__all__'

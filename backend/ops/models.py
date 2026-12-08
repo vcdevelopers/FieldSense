@@ -1,7 +1,10 @@
 from django.db import models
-from core.models import generate_uuid, Employee
+from core.models import generate_uuid, Employee, Organization
 
 class Meeting(models.Model):
+    internal_attendees = models.ManyToManyField(Employee, blank=True, related_name="+")
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    organizer_employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     title = models.CharField(max_length=200)
     TYPE_CHOICES = (('internal', 'internal'), ('client', 'client'), ('sales', 'sales'), ('follow-up', 'follow-up'), ('demo', 'demo'), ('audit', 'audit'))
@@ -61,7 +64,21 @@ class Meeting(models.Model):
     def __str__(self):
         return self.title
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(organization__isnull=True, organizer_employee__isnull=True)
+                    | models.Q(organization__isnull=False, organizer_employee__isnull=False)
+                ),
+                name='meeting_ownership_pair',
+            ),
+        ]
+
+
 class TrackingEntry(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     employeeId = models.CharField(max_length=50, db_index=True) # Link to Employee ID
     employeeName = models.CharField(max_length=200)
@@ -90,12 +107,24 @@ class TrackingEntry(models.Model):
         return f"{self.employeeName} - {self.date}"
 
     class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(organization__isnull=True, employee__isnull=True)
+                    | models.Q(organization__isnull=False, employee__isnull=False)
+                ),
+                name='trackingentry_ownership_pair',
+            ),
+        ]
         indexes = [
             models.Index(fields=['employeeId', 'date'], name='track_emp_date_idx'),
+            models.Index(fields=['organization', 'employee', 'date'], name='track_org_owner_date_idx'),
             models.Index(fields=['date', 'status'], name='track_date_status_idx'),
         ]
 
 class EmployeeTask(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     employeeId = models.CharField(max_length=50, db_index=True) # Link to Employee ID
     taskTitle = models.CharField(max_length=200)
@@ -127,11 +156,22 @@ class EmployeeTask(models.Model):
         return self.taskTitle
 
     class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(organization__isnull=True, employee__isnull=True)
+                    | models.Q(organization__isnull=False, employee__isnull=False)
+                ),
+                name='employeetask_ownership_pair',
+            ),
+        ]
         indexes = [
             models.Index(fields=['employeeId', 'deadline'], name='task_emp_deadline_idx'),
             models.Index(fields=['status'], name='task_status_idx'),
         ]
 class Alert(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    subject_employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     TYPE_CHOICES = (
         ('low_achievement', 'low_achievement'), ('inactive_gps', 'inactive_gps'), 
@@ -163,6 +203,8 @@ class Alert(models.Model):
             models.Index(fields=['timestamp'], name='alert_timestamp_idx'),
         ]
 class AttendanceEntry(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     employeeName = models.CharField(max_length=200)
     employeeCode = models.CharField(max_length=50, db_index=True)
@@ -191,12 +233,24 @@ class AttendanceEntry(models.Model):
         return f"{self.employeeName} - {self.date}"
 
     class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(organization__isnull=True, employee__isnull=True)
+                    | models.Q(organization__isnull=False, employee__isnull=False)
+                ),
+                name='attendanceentry_ownership_pair',
+            ),
+        ]
         indexes = [
             models.Index(fields=['employeeCode', 'date'], name='att_emp_date_idx'),
+            models.Index(fields=['organization', 'employee', 'date'], name='att_org_owner_date_idx'),
             models.Index(fields=['date'], name='att_date_idx'),
         ]
 
 class GeoFenceAlert(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     employeeName = models.CharField(max_length=200)
     employeeCode = models.CharField(max_length=50)
@@ -220,7 +274,21 @@ class GeoFenceAlert(models.Model):
     def __str__(self):
         return f"{self.employeeName} - {self.alertType}"
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(organization__isnull=True, employee__isnull=True)
+                    | models.Q(organization__isnull=False, employee__isnull=False)
+                ),
+                name='geofencealert_ownership_pair',
+            ),
+        ]
+
+
 class LeaveBalance(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     employeeId = models.CharField(max_length=50)
     type = models.CharField(max_length=100) # "Annual Leave", "Sick Leave"
@@ -231,7 +299,21 @@ class LeaveBalance(models.Model):
     def __str__(self):
         return f"{self.type} - {self.employeeId}"
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(organization__isnull=True, employee__isnull=True)
+                    | models.Q(organization__isnull=False, employee__isnull=False)
+                ),
+                name='leavebalance_ownership_pair',
+            ),
+        ]
+
+
 class PerformanceMetric(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     employeeId = models.CharField(max_length=50)
     metricName = models.CharField(max_length=100)
@@ -242,9 +324,23 @@ class PerformanceMetric(models.Model):
     def __str__(self):
         return f"{self.metricName} - {self.employeeId}"
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(organization__isnull=True, employee__isnull=True)
+                    | models.Q(organization__isnull=False, employee__isnull=False)
+                ),
+                name='performancemetric_ownership_pair',
+            ),
+        ]
+
+
 class EmployeeWallet(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
-    employeeId = models.CharField(max_length=50, unique=True)
+    employeeId = models.CharField(max_length=50)
     balance = models.FloatField(default=0)
     totalEarned = models.FloatField(default=0)
     totalWithdrawn = models.FloatField(default=0)
@@ -252,7 +348,21 @@ class EmployeeWallet(models.Model):
     def __str__(self):
         return f"Wallet for {self.employeeId} - Balance: {self.balance}"
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(organization__isnull=True, employee__isnull=True)
+                    | models.Q(organization__isnull=False, employee__isnull=False)
+                ),
+                name='employeewallet_ownership_pair',
+            ),
+        ]
+
+
 class WithdrawalRequest(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     employeeId = models.CharField(max_length=50)
     amount = models.FloatField(default=0)
@@ -263,7 +373,21 @@ class WithdrawalRequest(models.Model):
     def __str__(self):
         return f"Withdrawal {self.amount} for {self.employeeId} - {self.status}"
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(organization__isnull=True, employee__isnull=True)
+                    | models.Q(organization__isnull=False, employee__isnull=False)
+                ),
+                name='withdrawalrequest_ownership_pair',
+            ),
+        ]
+
+
 class LeaveRequest(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     employeeId = models.CharField(max_length=50)
     leaveType = models.CharField(max_length=100) # 'Sick Leave', 'Paid Leave', 'Unpaid Leave'
@@ -278,7 +402,22 @@ class LeaveRequest(models.Model):
     def __str__(self):
         return f"{self.leaveType} for {self.employeeId} - {self.status}"
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(organization__isnull=True, employee__isnull=True)
+                    | models.Q(organization__isnull=False, employee__isnull=False)
+                ),
+                name='leaverequest_ownership_pair',
+            ),
+        ]
+
+
 class Message(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    sender_employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    recipient_employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     senderId = models.CharField(max_length=50)
     receiverId = models.CharField(max_length=50, blank=True, null=True) # null if group message
@@ -290,7 +429,21 @@ class Message(models.Model):
     def __str__(self):
         return f"From {self.senderId} at {self.timestamp}"
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(organization__isnull=True, sender_employee__isnull=True)
+                    | models.Q(organization__isnull=False, sender_employee__isnull=False)
+                ),
+                name='message_ownership_pair',
+            ),
+        ]
+
+
 class TravelExpense(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     employeeId = models.CharField(max_length=50)
     employeeName = models.CharField(max_length=200)
@@ -304,7 +457,21 @@ class TravelExpense(models.Model):
     def __str__(self):
         return f"Expense: {self.employeeName} - {self.amount}"
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(organization__isnull=True, employee__isnull=True)
+                    | models.Q(organization__isnull=False, employee__isnull=False)
+                ),
+                name='travelexpense_ownership_pair',
+            ),
+        ]
+
+
 class RegularizationRequest(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     employeeName = models.CharField(max_length=200)
     employeeId = models.CharField(max_length=50)
@@ -319,7 +486,20 @@ class RegularizationRequest(models.Model):
     def __str__(self):
         return f"{self.type} for {self.employeeName} on {self.date}"
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(organization__isnull=True, employee__isnull=True)
+                    | models.Q(organization__isnull=False, employee__isnull=False)
+                ),
+                name='regularizationrequest_ownership_pair',
+            ),
+        ]
+
+
 class VehicleConfig(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     name = models.CharField(max_length=100)
     type = models.CharField(max_length=50) # e.g. '2W', '4W'

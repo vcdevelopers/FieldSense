@@ -4,7 +4,7 @@ from .views import (
     OrganizationViewSet, SiteViewSet,
     RoleViewSet, DepartmentViewSet, StatusMasterViewSet,
     ProjectViewSet, EmployeeViewSet, RolePermissionViewSet,
-    ReportingManagerViewSet, LoginView, MeView, RegistrationRequestViewSet,
+    ReportingManagerViewSet, LoginView, LogoutView, CsrfTokenView, MeView, RegistrationRequestViewSet,
     TaskViewSet, DocumentViewSet, PermissionRequestViewSet,
     RouteAnalyticsViewSet, predict_eta, TerritoryViewSet
 )
@@ -26,7 +26,9 @@ router.register(r'permission-requests', PermissionRequestViewSet)
 router.register(r'route-analytics', RouteAnalyticsViewSet)
 router.register(r'territories', TerritoryViewSet)
 urlpatterns = [
+    path('auth/csrf/', CsrfTokenView.as_view(), name='api-csrf'),
     path('auth/login/', LoginView.as_view(), name='api-login'),
+    path('auth/logout/', LogoutView.as_view(), name='api-logout'),
     path('auth/me/', MeView.as_view(), name='api-me'),
     path('predict-eta/', predict_eta, name='predict-eta'),
     path('', include(router.urls)),

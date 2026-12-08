@@ -1,37 +1,64 @@
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from django.db.models import Q, Count, Sum
+from django.db import transaction
+from django.db.models import Q, Sum
 from django.utils import timezone
-import json
 from datetime import datetime, timedelta
 from .models import (
     Meeting, TrackingEntry, EmployeeTask, Alert, AttendanceEntry,
     GeoFenceAlert, LeaveBalance, PerformanceMetric, EmployeeWallet,
     WithdrawalRequest, LeaveRequest, Message, TravelExpense, RegularizationRequest, VehicleConfig
 )
+from core.authentication import EmployeeSessionAuthentication
+from core.authorization import (
+    get_authorized_employee_queryset,
+    is_admin_or_global,
+    is_manager_or_admin,
+    resolve_auth_context,
+)
 from core.models import Employee
+from .ownership import employee_target, scope_alerts, scope_employee, scope_organization
+from .gps_policy import get_gps_policy
+from core.permissions import IsAuthenticatedPrincipal, IsEmployeePrincipal
 
-def get_site_restricted_employee_codes(user_id, user_role):
-    if not user_id or user_id == 'admin':
-        return None
-    try:
-        emp = Employee.objects.get(id=user_id)
-        
-        if user_role and user_role.upper() in ['REGIONAL_MANAGER', 'REGIONAL_M'] and emp.region:
-            from django.db.models import Q
-            regional_emps = Employee.objects.filter(Q(region=emp.region) | Q(siteId__region=emp.region))
-            return regional_emps.values_list("employeeId", flat=True)
-            
-        admin_site_ids = list(emp.accessibleSites.values_list("id", flat=True))
-        if user_role and user_role.upper() == 'SITE_ADMIN' and emp.siteId:
-            admin_site_ids.append(emp.siteId.id)
-        if admin_site_ids:
-            return Employee.objects.filter(siteId__in=admin_site_ids).values_list("employeeId", flat=True)
-    except Employee.DoesNotExist:
-        pass
-    return None
+
+class SecuredOpsViewSet(viewsets.ModelViewSet):
+    """Base ViewSet for Ops resources enforcing server-side session authentication."""
+
+    authentication_classes = [EmployeeSessionAuthentication]
+    permission_classes = [IsAuthenticatedPrincipal, IsEmployeePrincipal]
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        ctx = resolve_auth_context(self.request)
+        model = serializer.Meta.model
+        if hasattr(model, "employee"):
+            self.save_employee_record(serializer, ctx)
+        else:
+            if not ctx.organization_id or not is_admin_or_global(ctx.principal):
+                raise PermissionDenied("An administrator in a verified organization is required.")
+            serializer.save(organization_id=ctx.organization_id)
+
+    def save_employee_record(self, serializer, ctx, **values):
+        model = serializer.Meta.model
+        fields = {field.name for field in model._meta.fields}
+        code = "employeeCode" if "employeeCode" in fields else "employeeId"
+        target = employee_target(ctx, serializer.validated_data.get(code))
+        values.update(employee=target, organization_id=target.organization_id)
+        values[code] = target.employeeId
+        if "employeeName" in fields:
+            values["employeeName"] = target.fullName
+        return serializer.save(**values)
+
+    def perform_update(self, serializer):
+        instance = serializer.instance
+        fields = ("employeeId", "employeeCode", "employeeName", "organizerId",
+                  "organizer", "senderId", "receiverId", "groupName", "managerId")
+        serializer.save(**{field: getattr(instance, field) for field in fields if hasattr(instance, field)})
+
 
 from .serializers import (
     MeetingSerializer, TrackingEntrySerializer, EmployeeTaskSerializer, AlertSerializer,
@@ -39,285 +66,238 @@ from .serializers import (
     EmployeeWalletSerializer, WithdrawalRequestSerializer, LeaveRequestSerializer, MessageSerializer, TravelExpenseSerializer, RegularizationRequestSerializer, VehicleConfigSerializer
 )
 
-class MeetingViewSet(viewsets.ModelViewSet):
+class MeetingViewSet(SecuredOpsViewSet):
     queryset = Meeting.objects.all()
     serializer_class = MeetingSerializer
 
     def get_queryset(self):
         queryset = super().get_queryset()
-                # PERFORMANCE: Default to last 30 days unless specific dates are requested
+        # PERFORMANCE: Default to last 30 days unless specific dates are requested
         if not self.request.query_params.get('start_date') and not self.request.query_params.get('date'):
-            from django.utils import timezone
-            from datetime import timedelta
             thirty_days_ago = timezone.now().date() - timedelta(days=30)
             queryset = queryset.filter(date__gte=thirty_days_ago)
-        user_id = self.request.headers.get('X-User-Id')
-        user_role = self.request.headers.get('X-User-Role')
-        org_id = self.request.headers.get('X-Organization-Id')
 
-        if user_role:
-            user_role = user_role.upper()
+        ctx = resolve_auth_context(self.request)
+        organized = scope_employee(ctx, queryset, "organizer_employee")
+        invited = scope_organization(ctx, queryset).filter(
+            organizer_employee__isnull=False,
+            internal_attendees=ctx.user_id,
+            internal_attendees__organization_id=ctx.organization_id,
+        )
+        return queryset.filter(Q(pk__in=organized.values("pk")) | Q(pk__in=invited.values("pk")))
 
-        # Resolve site restriction
-        admin_site_ids = []
-        actual_user_id = user_id
-        if user_id and user_id != 'admin':
-            try:
-                emp = Employee.objects.get(id=user_id)
-                actual_user_id = emp.employeeId
-                admin_site_ids = list(emp.accessibleSites.values_list("id", flat=True))
-                if user_role == 'SITE_ADMIN' and emp.siteId:
-                    admin_site_ids.append(emp.siteId.id)
-            except Employee.DoesNotExist:
-                pass
+    def save_meeting(self, serializer, organizer, organization_id):
+        attendees = serializer.validated_data.get("attendees")
+        participants = []
+        if attendees is not None:
+            if not isinstance(attendees, list):
+                raise ValidationError({"attendees": "Expected a list of attendees."})
+            for attendee in attendees:
+                if not isinstance(attendee, dict):
+                    raise ValidationError({"attendees": "Invalid attendee."})
+                if attendee.get("type") in ("external", "guest"):
+                    continue
+                identifier = attendee.get("id")
+                if not isinstance(identifier, str):
+                    raise ValidationError({"attendees": "An internal attendee identifier is required."})
+                employees = Employee.objects.select_for_update().filter(
+                    organization_id=organization_id, is_deleted=False,
+                )
+                employee = employees.filter(pk=identifier).first() or employees.filter(employeeId=identifier).first()
+                if not employee:
+                    raise ValidationError({"attendees": "An internal attendee is outside the organization."})
+                participants.append(employee)
+        meeting = serializer.save(
+            organizer_employee=organizer, organization_id=organization_id,
+            organizerId=organizer.employeeId, organizer=organizer.fullName,
+        )
+        if attendees is not None:
+            meeting.internal_attendees.set(participants)
 
-        if user_role == 'ADMIN' or user_id == 'admin':
-            if org_id and org_id != 'null':
-                # PERF: Get all employee IDs in org once, then use a single Q filter
-                emp_ids = list(Employee.objects.filter(
-                    organization_id=org_id
-                ).values_list('employeeId', flat=True))
-                # Filter meetings where organizer is one of the org employees
-                queryset = queryset.filter(organizerId__in=emp_ids).distinct()
-        elif user_role in ['SR_MGR', 'HEAD']:
-            if org_id and org_id != 'null':
-                org_emp_ids_qs = Employee.objects.filter(organization_id=org_id)
-                if admin_site_ids:
-                    org_emp_ids_qs = org_emp_ids_qs.filter(siteId__in=admin_site_ids)
-                org_emp_ids = list(org_emp_ids_qs.values_list('employeeId', flat=True))
-                # PERF: Single filter - meetings organized by org employees (includes self)
-                queryset = queryset.filter(
-                    Q(organizerId=actual_user_id) | Q(organizerId__in=org_emp_ids)
-                ).distinct()
-        elif user_role == 'MANAGER' and user_id:
-            team = Employee.objects.filter(reportingManager=user_id)
-            if admin_site_ids:
-                team = team.filter(siteId__in=admin_site_ids)
-            team_ids = list(team.values_list('employeeId', flat=True))
-            # PERF: Single filter — organizer is self or a direct report
-            queryset = queryset.filter(
-                Q(organizerId=actual_user_id) | Q(organizerId__in=team_ids)
-            ).distinct()
-        elif (user_role == 'SITE_ADMIN' or admin_site_ids) and user_id:
-            if admin_site_ids:
-                site_emp_ids = list(Employee.objects.filter(
-                    siteId__in=admin_site_ids
-                ).values_list("employeeId", flat=True))
-                queryset = queryset.filter(
-                    Q(organizerId=actual_user_id) | Q(organizerId__in=site_emp_ids)
-                ).distinct()
-            else:
-                queryset = queryset.none()
-        elif user_id:
-            queryset = queryset.filter(
-                Q(organizerId=actual_user_id) | Q(attendees__icontains=actual_user_id)
-            ).distinct()
-        return queryset
+    @transaction.atomic
+    def perform_create(self, serializer):
+        ctx = resolve_auth_context(self.request)
+        organizer = employee_target(ctx, serializer.validated_data.get("organizerId"))
+        self.save_meeting(serializer, organizer, organizer.organization_id)
 
-class TravelExpenseViewSet(viewsets.ModelViewSet):
+    @transaction.atomic
+    def perform_update(self, serializer):
+        instance = serializer.instance
+        ctx = resolve_auth_context(self.request)
+        if not scope_employee(ctx, Meeting.objects.filter(pk=instance.pk), "organizer_employee").exists():
+            raise PermissionDenied("Only the organizer or an authorized manager can edit this meeting.")
+        self.save_meeting(serializer, instance.organizer_employee, instance.organization_id)
+
+    def perform_destroy(self, instance):
+        ctx = resolve_auth_context(self.request)
+        if not scope_employee(ctx, Meeting.objects.filter(pk=instance.pk), "organizer_employee").exists():
+            raise PermissionDenied("Only the organizer or an authorized manager can delete this meeting.")
+        instance.delete()
+
+
+class TravelExpenseViewSet(SecuredOpsViewSet):
     queryset = TravelExpense.objects.all().order_by('-timestamp')
     serializer_class = TravelExpenseSerializer
 
     def perform_create(self, serializer):
-        instance = serializer.save()
-        Alert.objects.create(
-            type='expense_approval',
-            message=f"New expense submitted for approval by {instance.employeeName}.",
-            severity='medium',
-            relatedEntityId=instance.employeeId,
-            relatedEntityType='employee'
-        )
-
-    def get_queryset(self):
-        queryset = super().get_queryset()
-        user_id = self.request.headers.get('X-User-Id')
-        user_role = self.request.headers.get('X-User-Role')
-        org_id = self.request.headers.get('X-Organization-Id')
-        
-        if user_role:
-            user_role = user_role.upper()
-            
-        allowed_site_emp_codes = get_site_restricted_employee_codes(user_id, user_role)
-        
-        # Enforce RBAC
-        if user_role == 'ADMIN' or user_id == 'admin':
-            if org_id and org_id != 'null':
-                emp_ids = Employee.objects.filter(organization_id=org_id).values_list('employeeId', flat=True)
-                queryset = queryset.filter(employeeId__in=emp_ids)
-        elif user_role in ['SR_MGR', 'HEAD']:
-            if allowed_site_emp_codes is not None:
-                queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
-        elif user_role == 'MANAGER':
-            team_qs = Employee.objects.filter(reportingManager=user_id)
-            if allowed_site_emp_codes is not None:
-                team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
-            team_codes = list(team_qs.values_list('employeeId', flat=True))
-            try:
-                emp = Employee.objects.get(id=user_id)
-                allowed_ids = team_codes + [emp.employeeId]
-                queryset = queryset.filter(employeeId__in=allowed_ids)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
-        elif (user_role == 'SITE_ADMIN' or allowed_site_emp_codes is not None) and user_id:
-            if allowed_site_emp_codes is not None:
-                queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
-            else:
-                queryset = queryset.none()
-        elif user_id:
-            try:
-                emp = Employee.objects.get(id=user_id)
-                queryset = queryset.filter(employeeId=emp.employeeId)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
-
-        employee_id = self.request.query_params.get('employeeId')
-        status = self.request.query_params.get('status')
-        if employee_id:
-            queryset = queryset.filter(employeeId=employee_id)
-        if status:
-            queryset = queryset.filter(status=status)
-        return queryset
-
-class TrackingEntryViewSet(viewsets.ModelViewSet):
-    queryset = TrackingEntry.objects.all()
-    serializer_class = TrackingEntrySerializer
-
-    def perform_create(self, serializer):
-        instance = serializer.save()
-        if instance.status == 'online':
+        with transaction.atomic():
+            ctx = resolve_auth_context(self.request)
+            instance = self.save_employee_record(serializer, ctx)
             Alert.objects.create(
-                type='travel_start',
-                message=f"Employee {instance.employeeName} started tracking.",
-                severity='low',
-                relatedEntityId=instance.employeeId,
-                relatedEntityType='employee'
+                organization_id=instance.organization_id,
+                subject_employee_id=instance.employee_id,
+                type='expense_approval',
+                message=f"Employee {instance.employeeName} submitted an expense.",
+                severity='medium',
+                relatedEntityId=instance.employee.employeeId,
+                relatedEntityType='employee',
             )
 
     def get_queryset(self):
+        ctx = resolve_auth_context(self.request)
+        queryset = scope_employee(ctx, super().get_queryset())
+        employee_id = self.request.query_params.get('employeeId')
+        status_param = self.request.query_params.get('status')
+        if employee_id:
+            queryset = queryset.filter(Q(employee_id=employee_id) | Q(employeeId=employee_id) | Q(employee__employeeId=employee_id))
+        if status_param:
+            queryset = queryset.filter(status=status_param)
+        return queryset
+
+class TrackingEntryViewSet(SecuredOpsViewSet):
+    queryset = TrackingEntry.objects.all()
+    serializer_class = TrackingEntrySerializer
+
+    def _check_tracking_write_access(self, ctx, instance):
+        if not scope_employee(ctx, type(instance).objects.filter(pk=instance.pk)).exists():
+            raise PermissionDenied("This record is outside your authorized scope.")
+
+    def perform_create(self, serializer):
+        with transaction.atomic():
+            ctx = resolve_auth_context(self.request)
+            instance = self.save_employee_record(serializer, ctx)
+            if instance.status != 'online':
+                return
+            Alert.objects.create(
+                organization_id=instance.organization_id,
+                subject_employee_id=instance.employee_id,
+                type='travel_start',
+                message=f"Employee {instance.employeeName} started tracking.",
+                severity='low',
+                relatedEntityId=instance.employee.employeeId,
+                relatedEntityType='employee',
+            )
+
+    def perform_update(self, serializer):
+        instance = serializer.instance
+        self._check_tracking_write_access(resolve_auth_context(self.request), instance)
+        if instance.status == 'completed' or instance.checkOutTime is not None:
+            raise PermissionDenied("Completed tracking shifts cannot be modified or reopened.")
+        super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        ctx = resolve_auth_context(self.request)
+        if not is_admin_or_global(ctx.principal):
+            raise PermissionDenied("Only administrators can delete tracking entries.")
+        self._check_tracking_write_access(ctx, instance)
+        if instance.status == 'completed' or instance.checkOutTime is not None:
+            raise PermissionDenied("Completed tracking shifts cannot be deleted.")
+        instance.delete()
+
+    def get_queryset(self):
         queryset = super().get_queryset()
-                # PERFORMANCE: Default to last 30 days unless specific dates are requested
+        # PERFORMANCE: Default to last 30 days unless specific dates are requested
         if not self.request.query_params.get('start_date') and not self.request.query_params.get('date'):
-            from django.utils import timezone
-            from datetime import timedelta
             thirty_days_ago = timezone.now().date() - timedelta(days=30)
             queryset = queryset.filter(date__gte=thirty_days_ago)
-        user_id = self.request.headers.get('X-User-Id')
-        user_role = self.request.headers.get('X-User-Role')
-        org_id = self.request.headers.get('X-Organization-Id')
-        
+
         date = self.request.query_params.get('date')
         if date:
             queryset = queryset.filter(date=date)
 
         employee_id = self.request.query_params.get('employeeId')
         if employee_id:
-            queryset = queryset.filter(employeeId=employee_id)
+            queryset = queryset.filter(Q(employee_id=employee_id) | Q(employeeId=employee_id) | Q(employee__employeeId=employee_id))
 
         ordering = self.request.query_params.get('ordering')
-        if ordering:
+        if ordering in ('date', '-date', 'checkInTime', '-checkInTime'):
             queryset = queryset.order_by(ordering)
 
-        if user_role:
-            user_role = user_role.upper()
-            
-        allowed_site_emp_codes = get_site_restricted_employee_codes(user_id, user_role)
+        ctx = resolve_auth_context(self.request)
+        queryset = scope_employee(ctx, queryset)
 
-        if user_role == 'ADMIN' or user_id == 'admin':
-            if org_id and org_id != 'null':
-                emp_ids = Employee.objects.filter(organization_id=org_id).values_list('employeeId', flat=True)
-                queryset = queryset.filter(employeeId__in=emp_ids)
-        elif user_role in ['SR_MGR', 'HEAD']:
-            if org_id and org_id != 'null':
-                emp_ids = Employee.objects.filter(organization_id=org_id)
-                if allowed_site_emp_codes is not None:
-                    emp_ids = emp_ids.filter(employeeId__in=allowed_site_emp_codes)
-                emp_ids = emp_ids.values_list('employeeId', flat=True)
-                queryset = queryset.filter(employeeId__in=emp_ids)
-        elif user_role == 'MANAGER':
-            team = Employee.objects.filter(reportingManager=user_id)
-            if allowed_site_emp_codes is not None:
-                team = team.filter(employeeId__in=allowed_site_emp_codes)
-            team_codes = list(team.values_list('employeeId', flat=True)) + [user_id]
-            queryset = queryset.filter(employeeId__in=team_codes)
-        elif (user_role == 'SITE_ADMIN' or allowed_site_emp_codes is not None) and user_id:
-            if allowed_site_emp_codes is not None:
-                queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
-            else:
-                queryset = queryset.none()
-        elif user_id:
-            try:
-                emp = Employee.objects.get(id=user_id)
-                queryset = queryset.filter(employeeId=emp.employeeId)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
-                
         limit = self.request.query_params.get('limit')
-        if limit and limit.isdigit():
+        if self.action == 'list' and limit and limit.isdigit():
             queryset = queryset[:int(limit)]
-            
+
         return queryset
 
     @action(detail=True, methods=['patch'], url_path='sync-route')
     def sync_route(self, request, pk=None):
+        ctx = resolve_auth_context(request)
+        tracking = self.get_object()
+        self._check_tracking_write_access(ctx, tracking)
+
+        if tracking.status == 'completed' or tracking.checkOutTime is not None:
+            return Response(
+                {'error': 'Cannot synchronize route for a completed shift.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+
         try:
-            tracking = self.get_object()
             new_route = request.data.get('routePath', [])
             if new_route:
                 if not isinstance(tracking.routePath, list):
                     tracking.routePath = []
-                # Validate the incoming route coordinates
                 valid_coords = []
                 for pt in new_route:
                     if isinstance(pt, list) and len(pt) == 2:
                         valid_coords.append(pt)
                 tracking.routePath.extend(valid_coords)
-                tracking.save()
+                tracking.save(update_fields=['routePath'])
             return Response({'status': 'success'})
         except Exception as e:
             return Response({'error': str(e)}, status=400)
 
     @action(detail=False, url_path='daily-tracking/(?P<employee_id>[^/.]+)')
     def daily_tracking(self, request, employee_id=None):
+        ctx = resolve_auth_context(request)
         date = request.query_params.get('date')
         if not date:
             return Response({"error": "Date is required"}, status=400)
-            
-        # Try to find employee by employeeId code first, then by UUID
-        employee = None
-        emp_uuid = employee_id
-        emp_code = employee_id
-        try:
-            employee = Employee.objects.filter(employeeId=employee_id).first()
-            emp_uuid = str(employee.id)
-            emp_code = employee.employeeId
-            emp_name = employee.fullName
-            emp_role = employee.designation
-            emp_dept = employee.departmentId.departmentName if employee.departmentId else ""
-        except Employee.DoesNotExist:
-            try:
-                employee = Employee.objects.get(id=employee_id)
-                emp_uuid = str(employee.id)
-                emp_code = employee.employeeId
-                emp_name = employee.fullName
-                emp_role = employee.designation
-                emp_dept = employee.departmentId.departmentName if employee.departmentId else ""
-            except Employee.DoesNotExist:
-                employee = None
-                emp_name = "Unknown Employee"
-                emp_role = ""
-                emp_dept = ""
 
-        from django.db.models import Q
-        # Search tasks by both code AND uuid, for the specific date
+        # Verify target employee is within the caller's authorized scope
+        authorized_qs = get_authorized_employee_queryset(ctx)
+        employee = authorized_qs.filter(pk=employee_id).first()
+        if employee is None and ctx.organization_id:
+            employee = authorized_qs.filter(employeeId=employee_id).first()
+
+        if not employee:
+            exists_anywhere = Employee.objects.filter(
+                Q(employeeId=employee_id) | Q(id=employee_id),
+                is_deleted=False,
+            ).exists()
+            if exists_anywhere:
+                raise PermissionDenied("Not authorized to view this employee's daily tracking.")
+            return Response({"error": "Employee not found"}, status=404)
+
+        if not employee.organization_id:
+            raise PermissionDenied("A verified organization is required.")
+        emp_uuid = str(employee.id)
+        emp_code = employee.employeeId
+        emp_name = employee.fullName
+        emp_role = employee.designation
+        emp_dept = employee.departmentId.departmentName if employee.departmentId else ""
+
         tasks = EmployeeTask.objects.filter(
-            Q(employeeId=emp_code) | Q(employeeId=emp_uuid),
+            employee_id=emp_uuid, organization_id=employee.organization_id,
             deadline=date
         )
         
         # If no tasks found for exact date, fetch the most recent tasks (up to 20)
         if not tasks.exists():
             tasks = EmployeeTask.objects.filter(
-                Q(employeeId=emp_code) | Q(employeeId=emp_uuid)
+                employee_id=emp_uuid, organization_id=employee.organization_id,
             ).order_by('-deadline', '-assignedDate')[:20]
 
         task_data = []
@@ -363,7 +343,7 @@ class TrackingEntryViewSet(viewsets.ModelViewSet):
             from datetime import datetime
             date_obj = datetime.strptime(date, '%Y-%m-%d').date()
             expenses = TravelExpense.objects.filter(
-                Q(employeeId=emp_code) | Q(employeeId=emp_uuid),
+                employee_id=emp_uuid, organization_id=employee.organization_id,
                 timestamp__date=date_obj
             )
             for exp in expenses:
@@ -379,15 +359,15 @@ class TrackingEntryViewSet(viewsets.ModelViewSet):
         tracking = None
         try:
             tracking = TrackingEntry.objects.filter(
-                Q(employeeId=emp_code) | Q(employeeId=emp_uuid)
+                employee_id=emp_uuid, organization_id=employee.organization_id,
             ).filter(date=date).first()
             if not tracking:
                 tracking = TrackingEntry.objects.filter(
-                    Q(employeeId=emp_code) | Q(employeeId=emp_uuid)
+                    employee_id=emp_uuid, organization_id=employee.organization_id,
                 ).order_by('-date').first()
                 
             attendance = AttendanceEntry.objects.filter(
-                Q(employeeCode=emp_code) | Q(employeeCode=emp_uuid)
+                employee_id=emp_uuid, organization_id=employee.organization_id,
             ).filter(date=date).first()
             
             check_in_loc = None
@@ -473,154 +453,95 @@ class TrackingEntryViewSet(viewsets.ModelViewSet):
             }
         })
 
-class EmployeeTaskViewSet(viewsets.ModelViewSet):
+class EmployeeTaskViewSet(SecuredOpsViewSet):
     queryset = EmployeeTask.objects.all().order_by('-deadline')
     serializer_class = EmployeeTaskSerializer
 
     def get_queryset(self):
         queryset = super().get_queryset()
-                # PERFORMANCE: Default to last 30 days
+        # PERFORMANCE: Default to last 30 days
         if not self.request.query_params.get('start_date') and not self.request.query_params.get('date'):
-            from django.utils import timezone
-            from datetime import timedelta
             thirty_days_ago = timezone.now().date() - timedelta(days=30)
             queryset = queryset.filter(assignedDate__gte=thirty_days_ago)
-        user_id = self.request.headers.get('X-User-Id')
-        user_role = self.request.headers.get('X-User-Role')
-        org_id = self.request.headers.get('X-Organization-Id')
 
-        if user_role:
-            user_role = user_role.upper()
-            
-        allowed_site_emp_codes = get_site_restricted_employee_codes(user_id, user_role)
-
-        if user_role == 'ADMIN' or user_id == 'admin':
-            if org_id and org_id != 'null':
-                emp_ids = Employee.objects.filter(organization_id=org_id).values_list('employeeId', flat=True)
-                queryset = queryset.filter(employeeId__in=emp_ids)
-        elif user_role in ['SR_MGR', 'HEAD']:
-            if allowed_site_emp_codes is not None:
-                queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
-        elif user_role == 'MANAGER' and user_id:
-            try:
-                mgr = Employee.objects.get(id=user_id)
-                team_qs = Employee.objects.filter(reportingManager=user_id)
-                if allowed_site_emp_codes is not None:
-                    team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
-                team_codes = list(team_qs.values_list('employeeId', flat=True))
-                team_codes.append(mgr.employeeId)
-                queryset = queryset.filter(employeeId__in=team_codes)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
-        elif (user_role == 'SITE_ADMIN' or allowed_site_emp_codes is not None) and user_id:
-            if allowed_site_emp_codes is not None:
-                queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
-            else:
-                queryset = queryset.none()
-        elif user_id:
-            try:
-                emp = Employee.objects.get(id=user_id)
-                queryset = queryset.filter(employeeId=emp.employeeId)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
+        ctx = resolve_auth_context(self.request)
+        queryset = scope_employee(ctx, queryset)
 
         emp_id = self.request.query_params.get('employeeId')
         if emp_id:
-            queryset = queryset.filter(employeeId=emp_id)
+            queryset = queryset.filter(Q(employee_id=emp_id) | Q(employeeId=emp_id))
         return queryset
 
     @action(detail=True, methods=['post'])
     def approve_expense(self, request, pk=None):
+        ctx = resolve_auth_context(request)
+        if not is_manager_or_admin(ctx.principal):
+            raise PermissionDenied("Only managers or administrators can approve expenses.")
         task = self.get_object()
         task.expenseStatus = 'approved'
-        task.save()
+        task.save(update_fields=['expenseStatus'])
         return Response({"status": "expense approved"})
 
     @action(detail=True, methods=['post'])
     def reject_expense(self, request, pk=None):
+        ctx = resolve_auth_context(request)
+        if not is_manager_or_admin(ctx.principal):
+            raise PermissionDenied("Only managers or administrators can reject expenses.")
         task = self.get_object()
         task.expenseStatus = 'rejected'
-        task.save()
+        task.save(update_fields=['expenseStatus'])
         return Response({"status": "expense rejected"})
 
-class AlertViewSet(viewsets.ModelViewSet):
+class AlertViewSet(SecuredOpsViewSet):
     queryset = Alert.objects.all().order_by('-timestamp')
     serializer_class = AlertSerializer
 
     def get_queryset(self):
-        # PERFORMANCE: get_queryset must ONLY read, never write.
-        # MOM compliance alert generation moved to check_mom_compliance() action.
-        queryset = super().get_queryset()
-        org_id = self.request.headers.get('X-Organization-Id')
-        user_id = self.request.headers.get('X-User-Id')
-        user_role = self.request.headers.get('X-User-Role')
-        
-        if user_role:
-            user_role = user_role.upper()
-            
-        from django.db.models import Q
-        
-        if org_id and org_id != 'null':
-            emp_ids = Employee.objects.filter(organization_id=org_id).values_list('employeeId', flat=True)
-            try:
-                from inventory.models import ProductOrder
-                order_ids = ProductOrder.objects.filter(organization_id=org_id).values_list('id', flat=True)
-                queryset = queryset.filter(Q(relatedEntityId__in=emp_ids) | Q(relatedEntityId__in=order_ids) | Q(relatedEntityId__isnull=True) | Q(relatedEntityId=""))
-            except Exception:
-                queryset = queryset.filter(Q(relatedEntityId__in=emp_ids) | Q(relatedEntityId__isnull=True) | Q(relatedEntityId=""))
-        else:
-            queryset = queryset.filter(Q(relatedEntityId__isnull=True) | Q(relatedEntityId=""))
-            
-        if user_role == 'ADMIN' or user_id == 'admin':
-            pass
-        else:
-            allowed_site_emp_codes = get_site_restricted_employee_codes(user_id, user_role)
-            allowed_ids = []
-            
-            if user_role in ['SR_MGR', 'HEAD']:
-                if allowed_site_emp_codes is not None:
-                    allowed_ids = allowed_site_emp_codes
-            elif user_role == 'MANAGER':
-                team_qs = Employee.objects.filter(reportingManager=user_id)
-                if allowed_site_emp_codes is not None:
-                    team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
-                team_codes = list(team_qs.values_list('employeeId', flat=True))
-                try:
-                    emp = Employee.objects.get(id=user_id)
-                    allowed_ids = team_codes + [emp.employeeId]
-                except Employee.DoesNotExist:
-                    pass
-            elif (user_role == 'SITE_ADMIN' or allowed_site_emp_codes is not None) and user_id:
-                if allowed_site_emp_codes is not None:
-                    allowed_ids = allowed_site_emp_codes
-            elif user_id:
-                try:
-                    emp = Employee.objects.get(id=user_id)
-                    allowed_ids = [emp.employeeId]
-                except Employee.DoesNotExist:
-                    pass
-                    
-            if allowed_ids:
-                queryset = queryset.filter(Q(relatedEntityId__in=allowed_ids) | Q(relatedEntityId__isnull=True) | Q(relatedEntityId=""))
-            else:
-                queryset = queryset.filter(Q(relatedEntityId__isnull=True) | Q(relatedEntityId=""))
-                
-        return queryset
+        return scope_alerts(resolve_auth_context(self.request), super().get_queryset())
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        ctx = resolve_auth_context(self.request)
+        kind = serializer.validated_data.get("relatedEntityType")
+        identifier = serializer.validated_data.get("relatedEntityId")
+        if kind == "employee" and identifier:
+            employee = employee_target(ctx, identifier)
+            if identifier not in {employee.pk, employee.employeeId}:
+                raise PermissionDenied("The alert subject is outside your scope.")
+            serializer.save(
+                organization_id=employee.organization_id, subject_employee=employee,
+                relatedEntityId=employee.employeeId, resolved=False,
+            )
+            return
+        if kind or identifier:
+            raise ValidationError({"relatedEntityId": "Related alerts must be created by a verified workflow."})
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        serializer.save(
+            relatedEntityId=serializer.instance.relatedEntityId,
+            relatedEntityType=serializer.instance.relatedEntityType,
+            type=serializer.instance.type, severity=serializer.instance.severity,
+            message=serializer.instance.message,
+        )
 
     @action(detail=False, methods=['post'], url_path='check-mom-compliance')
     def check_mom_compliance(self, request):
-        """Generate MOM compliance alerts for meetings completed >24h ago without MOM.
-        Call this from a periodic task, NOT on every GET request."""
-        from django.utils import timezone
-        from datetime import timedelta
+        ctx = resolve_auth_context(request)
+        if not is_manager_or_admin(ctx.principal):
+            raise PermissionDenied("Only managers or administrators can run compliance checks.")
         from .models import Meeting
         threshold_time = timezone.now() - timedelta(hours=24)
-        completed_meetings = Meeting.objects.filter(status='completed', actualEndTime__lt=threshold_time)
+        completed_meetings = scope_employee(ctx, Meeting.objects.all(), 'organizer_employee').filter(
+            status='completed', actualEndTime__lt=threshold_time,
+        )
         created_count = 0
         for meeting in completed_meetings:
             if not meeting.momData or not meeting.momData.get('agenda'):
-                if not Alert.objects.filter(type='compliance', relatedEntityType='meeting', relatedEntityId=meeting.id).exists():
+                if not Alert.objects.filter(organization_id=meeting.organization_id, type='compliance', relatedEntityType='meeting', relatedEntityId=meeting.id).exists():
                     Alert.objects.create(
+                        organization_id=meeting.organization_id,
+                        subject_employee_id=meeting.organizer_employee_id,
                         type='compliance',
                         message=f"MOM pending for meeting '{meeting.title}' (Employee: {meeting.organizer}). It has been over 24 hours.",
                         severity='high',
@@ -630,472 +551,389 @@ class AlertViewSet(viewsets.ModelViewSet):
                     created_count += 1
         return Response({'status': 'ok', 'alerts_created': created_count})
 
-class AttendanceEntryViewSet(viewsets.ModelViewSet):
+class AttendanceEntryViewSet(SecuredOpsViewSet):
     queryset = AttendanceEntry.objects.all().order_by('-date')
     serializer_class = AttendanceEntrySerializer
 
+    @action(detail=False, methods=['get'], url_path='gps-policy')
+    def gps_policy(self, request):
+        return Response(get_gps_policy())
+
+    def _check_attendance_write_access(self, ctx, instance):
+        if not scope_employee(ctx, type(instance).objects.filter(pk=instance.pk)).exists():
+            raise PermissionDenied("This record is outside your authorized scope.")
+
     def perform_create(self, serializer):
-        instance = serializer.save()
-        from .models import Alert
-        Alert.objects.create(
-            type='tracking_update',
-            message=f"Employee {instance.employeeName} checked in.",
-            severity='medium',
-            relatedEntityId=instance.employeeCode,
-            relatedEntityType='employee'
-        )
+        with transaction.atomic():
+            ctx = resolve_auth_context(self.request)
+            instance = self.save_employee_record(serializer, ctx, isRegularized=False)
+            Alert.objects.create(
+                organization_id=instance.organization_id,
+                subject_employee_id=instance.employee_id,
+                type='tracking_update',
+                message=f"Employee {instance.employeeName} checked in.",
+                severity='medium',
+                relatedEntityId=instance.employee.employeeId,
+                relatedEntityType='employee',
+            )
 
     def perform_update(self, serializer):
-        instance = serializer.save()
-        from .models import Alert
+        instance = serializer.instance
+        self._check_attendance_write_access(resolve_auth_context(self.request), instance)
+        if instance.actualCheckOut:
+            raise PermissionDenied("Completed attendance records cannot be modified via ordinary CRUD; use regularization.")
+        serializer.save(
+            employeeCode=instance.employeeCode,
+            employeeName=instance.employeeName,
+            isRegularized=instance.isRegularized,
+        )
         Alert.objects.create(
+            organization_id=instance.organization_id,
+            subject_employee_id=instance.employee_id,
             type='tracking_update',
             message=f"Employee {instance.employeeName} checked out.",
             severity='low',
-            relatedEntityId=instance.employeeCode,
-            relatedEntityType='employee'
+            relatedEntityId=instance.employee.employeeId,
+            relatedEntityType='employee',
         )
+
+    def perform_destroy(self, instance):
+        ctx = resolve_auth_context(self.request)
+        if not is_admin_or_global(ctx.principal):
+            raise PermissionDenied("Only administrators can delete attendance records.")
+        self._check_attendance_write_access(ctx, instance)
+        instance.delete()
 
     def get_queryset(self):
         queryset = super().get_queryset()
-                # PERFORMANCE: Default to last 30 days unless specific dates are requested
+        # PERFORMANCE: Default to last 30 days unless specific dates are requested
         if not self.request.query_params.get('start_date') and not self.request.query_params.get('date'):
-            from django.utils import timezone
-            from datetime import timedelta
             thirty_days_ago = timezone.now().date() - timedelta(days=30)
             queryset = queryset.filter(date__gte=thirty_days_ago)
-        user_id = self.request.headers.get('X-User-Id')
-        user_role = self.request.headers.get('X-User-Role')
-        org_id = self.request.headers.get('X-Organization-Id')
 
-        if user_role:
-            user_role = user_role.upper()
-            
-        allowed_site_emp_codes = get_site_restricted_employee_codes(user_id, user_role)
-
-        if user_role == 'ADMIN' or user_id == 'admin':
-            if org_id and org_id != 'null':
-                emp_ids = Employee.objects.filter(organization_id=org_id).values_list('employeeId', flat=True)
-                queryset = queryset.filter(employeeCode__in=emp_ids)
-        elif user_role in ['SR_MGR', 'HEAD']:
-            if org_id and org_id != 'null':
-                emp_codes = Employee.objects.filter(organization_id=org_id)
-                if allowed_site_emp_codes is not None:
-                    emp_codes = emp_codes.filter(employeeId__in=allowed_site_emp_codes)
-                emp_codes = emp_codes.values_list('employeeId', flat=True)
-                queryset = queryset.filter(employeeCode__in=emp_codes)
-        elif user_role == 'MANAGER' and user_id:
-            try:
-                mgr = Employee.objects.get(id=user_id)
-                team_qs = Employee.objects.filter(reportingManager=user_id)
-                if allowed_site_emp_codes is not None:
-                    team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
-                team_codes = list(team_qs.values_list('employeeId', flat=True))
-                team_codes.append(mgr.employeeId)
-                queryset = queryset.filter(employeeCode__in=team_codes)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
-        elif (user_role == 'SITE_ADMIN' or allowed_site_emp_codes is not None) and user_id:
-            if allowed_site_emp_codes is not None:
-                queryset = queryset.filter(employeeCode__in=allowed_site_emp_codes)
-            else:
-                queryset = queryset.none()
-        elif user_id:
-            try:
-                emp = Employee.objects.get(id=user_id)
-                queryset = queryset.filter(employeeCode=emp.employeeId)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
+        ctx = resolve_auth_context(self.request)
+        queryset = scope_employee(ctx, queryset)
 
         employee_id = self.request.query_params.get('employeeId')
         date = self.request.query_params.get('date')
         if employee_id:
-            queryset = queryset.filter(employeeCode=employee_id)
+            queryset = queryset.filter(Q(employee_id=employee_id) | Q(employeeCode=employee_id))
         if date:
             queryset = queryset.filter(date=date)
         return queryset
 
-class GeoFenceAlertViewSet(viewsets.ModelViewSet):
+class GeoFenceAlertViewSet(SecuredOpsViewSet):
     queryset = GeoFenceAlert.objects.all()
     serializer_class = GeoFenceAlertSerializer
 
-class LeaveBalanceViewSet(viewsets.ModelViewSet):
+    def get_queryset(self):
+        ctx = resolve_auth_context(self.request)
+        return scope_employee(ctx, super().get_queryset())
+
+class LeaveBalanceViewSet(SecuredOpsViewSet):
     queryset = LeaveBalance.objects.all()
     serializer_class = LeaveBalanceSerializer
 
     def get_queryset(self):
-        queryset = super().get_queryset()
-        user_id = self.request.headers.get('X-User-Id')
-        user_role = self.request.headers.get('X-User-Role')
-        org_id = self.request.headers.get('X-Organization-Id')
-        
-        if user_role:
-            user_role = user_role.upper()
-            
-        allowed_site_emp_codes = get_site_restricted_employee_codes(user_id, user_role)
-        
-        # Enforce RBAC
-        if user_role == 'ADMIN' or user_id == 'admin':
-            if org_id and org_id != 'null':
-                emp_ids = Employee.objects.filter(organization_id=org_id).values_list('employeeId', flat=True)
-                queryset = queryset.filter(employeeId__in=emp_ids)
-        elif user_role in ['SR_MGR', 'HEAD']:
-            if allowed_site_emp_codes is not None:
-                queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
-        elif user_role == 'MANAGER':
-            team_qs = Employee.objects.filter(reportingManager=user_id)
-            if allowed_site_emp_codes is not None:
-                team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
-            team_codes = list(team_qs.values_list('employeeId', flat=True))
-            try:
-                emp = Employee.objects.get(id=user_id)
-                allowed_ids = team_codes + [emp.employeeId]
-                queryset = queryset.filter(employeeId__in=allowed_ids)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
-        elif (user_role == 'SITE_ADMIN' or allowed_site_emp_codes is not None) and user_id:
-            if allowed_site_emp_codes is not None:
-                queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
-            else:
-                queryset = queryset.none()
-        elif user_id:
-            try:
-                emp = Employee.objects.get(id=user_id)
-                queryset = queryset.filter(employeeId=emp.employeeId)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
+        ctx = resolve_auth_context(self.request)
+        queryset = scope_employee(ctx, super().get_queryset())
         employee_id = self.request.query_params.get('employeeId')
         if employee_id:
-            queryset = queryset.filter(employeeId=employee_id)
+            queryset = queryset.filter(Q(employee_id=employee_id) | Q(employeeId=employee_id) | Q(employee__employeeId=employee_id))
         return queryset
 
-class PerformanceMetricViewSet(viewsets.ModelViewSet):
+class PerformanceMetricViewSet(SecuredOpsViewSet):
     queryset = PerformanceMetric.objects.all()
     serializer_class = PerformanceMetricSerializer
 
-class EmployeeWalletViewSet(viewsets.ModelViewSet):
+    def get_queryset(self):
+        ctx = resolve_auth_context(self.request)
+        return scope_employee(ctx, super().get_queryset())
+
+class EmployeeWalletViewSet(SecuredOpsViewSet):
     queryset = EmployeeWallet.objects.all()
     serializer_class = EmployeeWalletSerializer
 
     def get_queryset(self):
-        queryset = super().get_queryset()
-        user_id = self.request.headers.get('X-User-Id')
-        user_role = self.request.headers.get('X-User-Role')
-        org_id = self.request.headers.get('X-Organization-Id')
-        
-        if user_role:
-            user_role = user_role.upper()
-            
-        allowed_site_emp_codes = get_site_restricted_employee_codes(user_id, user_role)
-        
-        # Enforce RBAC
-        if user_role == 'ADMIN' or user_id == 'admin':
-            if org_id and org_id != 'null':
-                emp_ids = Employee.objects.filter(organization_id=org_id).values_list('employeeId', flat=True)
-                queryset = queryset.filter(employeeId__in=emp_ids)
-        elif user_role in ['SR_MGR', 'HEAD']:
-            if allowed_site_emp_codes is not None:
-                queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
-        elif user_role == 'MANAGER':
-            team_qs = Employee.objects.filter(reportingManager=user_id)
-            if allowed_site_emp_codes is not None:
-                team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
-            team_codes = list(team_qs.values_list('employeeId', flat=True))
-            try:
-                emp = Employee.objects.get(id=user_id)
-                allowed_ids = team_codes + [emp.employeeId]
-                queryset = queryset.filter(employeeId__in=allowed_ids)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
-        elif (user_role == 'SITE_ADMIN' or allowed_site_emp_codes is not None) and user_id:
-            if allowed_site_emp_codes is not None:
-                queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
-            else:
-                queryset = queryset.none()
-        elif user_id:
-            try:
-                emp = Employee.objects.get(id=user_id)
-                queryset = queryset.filter(employeeId=emp.employeeId)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
+        ctx = resolve_auth_context(self.request)
+        queryset = scope_employee(ctx, super().get_queryset())
         employee_id = self.request.query_params.get('employeeId')
         if employee_id:
-            queryset = queryset.filter(employeeId=employee_id)
+            queryset = queryset.filter(Q(employee_id=employee_id) | Q(employeeId=employee_id) | Q(employee__employeeId=employee_id))
         return queryset
 
-class WithdrawalRequestViewSet(viewsets.ModelViewSet):
+class WithdrawalRequestViewSet(SecuredOpsViewSet):
     queryset = WithdrawalRequest.objects.all()
     serializer_class = WithdrawalRequestSerializer
 
     def get_queryset(self):
-        queryset = super().get_queryset()
-        user_id = self.request.headers.get('X-User-Id')
-        user_role = self.request.headers.get('X-User-Role')
-        org_id = self.request.headers.get('X-Organization-Id')
-        
-        if user_role:
-            user_role = user_role.upper()
-            
-        allowed_site_emp_codes = get_site_restricted_employee_codes(user_id, user_role)
-        
-        # Enforce RBAC
-        if user_role == 'ADMIN' or user_id == 'admin':
-            if org_id and org_id != 'null':
-                emp_ids = Employee.objects.filter(organization_id=org_id).values_list('employeeId', flat=True)
-                queryset = queryset.filter(employeeId__in=emp_ids)
-        elif user_role in ['SR_MGR', 'HEAD']:
-            if allowed_site_emp_codes is not None:
-                queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
-        elif user_role == 'MANAGER':
-            team_qs = Employee.objects.filter(reportingManager=user_id)
-            if allowed_site_emp_codes is not None:
-                team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
-            team_codes = list(team_qs.values_list('employeeId', flat=True))
-            try:
-                emp = Employee.objects.get(id=user_id)
-                allowed_ids = team_codes + [emp.employeeId]
-                queryset = queryset.filter(employeeId__in=allowed_ids)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
-        elif (user_role == 'SITE_ADMIN' or allowed_site_emp_codes is not None) and user_id:
-            if allowed_site_emp_codes is not None:
-                queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
-            else:
-                queryset = queryset.none()
-        elif user_id:
-            try:
-                emp = Employee.objects.get(id=user_id)
-                queryset = queryset.filter(employeeId=emp.employeeId)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
+        ctx = resolve_auth_context(self.request)
+        queryset = scope_employee(ctx, super().get_queryset())
         employee_id = self.request.query_params.get('employeeId')
-        status = self.request.query_params.get('status')
+        status_param = self.request.query_params.get('status')
         if employee_id:
-            queryset = queryset.filter(employeeId=employee_id)
-        if status:
-            queryset = queryset.filter(status=status)
+            queryset = queryset.filter(Q(employee_id=employee_id) | Q(employeeId=employee_id) | Q(employee__employeeId=employee_id))
+        if status_param:
+            queryset = queryset.filter(status=status_param)
         return queryset
 
-class LeaveRequestViewSet(viewsets.ModelViewSet):
+class LeaveRequestViewSet(SecuredOpsViewSet):
     queryset = LeaveRequest.objects.all().order_by('-requestDate')
     serializer_class = LeaveRequestSerializer
 
     def perform_create(self, serializer):
-        instance = serializer.save()
-        from .models import Alert
-        Alert.objects.create(
-            type='pending_approval',
-            message=f"Leave request submitted by {instance.employeeName}.",
-            severity='medium',
-            relatedEntityId=instance.employeeId,
-            relatedEntityType='employee'
-        )
+        with transaction.atomic():
+            ctx = resolve_auth_context(self.request)
+            instance = self.save_employee_record(serializer, ctx, status='pending', managerId=None)
+            Alert.objects.create(
+                organization_id=instance.organization_id,
+                subject_employee_id=instance.employee_id,
+                type='pending_approval',
+                message=f"Employee {instance.employee.fullName} submitted a leave request.",
+                severity='medium',
+                relatedEntityId=instance.employee.employeeId,
+                relatedEntityType='employee',
+            )
 
     def perform_update(self, serializer):
-        instance = serializer.save()
-        from .models import Alert
+        ctx = resolve_auth_context(self.request)
+        if not is_manager_or_admin(ctx.principal):
+            raise PermissionDenied("Only managers or administrators can update leave requests.")
+        super().perform_update(serializer)
+        instance = serializer.instance
         Alert.objects.create(
+            organization_id=instance.organization_id,
+            subject_employee_id=instance.employee_id,
             type='tracking_update',
-            message=f"Leave request for {instance.employeeName} was {instance.status}.",
+            message=f"Leave request for {instance.employee.fullName} was {instance.status}.",
             severity='low',
-            relatedEntityId=instance.employeeId,
+            relatedEntityId=instance.employee.employeeId,
             relatedEntityType='employee'
         )
 
     def get_queryset(self):
-        queryset = super().get_queryset()
-        user_id = self.request.headers.get('X-User-Id')
-        user_role = self.request.headers.get('X-User-Role')
-        org_id = self.request.headers.get('X-Organization-Id')
-        
-        if user_role:
-            user_role = user_role.upper()
-            
-        allowed_site_emp_codes = get_site_restricted_employee_codes(user_id, user_role)
-        
-        # Enforce RBAC
-        if user_role == 'ADMIN' or user_id == 'admin':
-            if org_id and org_id != 'null':
-                emp_ids = Employee.objects.filter(organization_id=org_id).values_list('employeeId', flat=True)
-                queryset = queryset.filter(employeeId__in=emp_ids)
-        elif user_role in ['SR_MGR', 'HEAD']:
-            if allowed_site_emp_codes is not None:
-                queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
-        elif user_role == 'MANAGER':
-            team_qs = Employee.objects.filter(reportingManager=user_id)
-            if allowed_site_emp_codes is not None:
-                team_qs = team_qs.filter(employeeId__in=allowed_site_emp_codes)
-            team_codes = list(team_qs.values_list('employeeId', flat=True))
-            try:
-                emp = Employee.objects.get(id=user_id)
-                allowed_ids = team_codes + [emp.employeeId]
-                queryset = queryset.filter(employeeId__in=allowed_ids)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
-        elif (user_role == 'SITE_ADMIN' or allowed_site_emp_codes is not None) and user_id:
-            if allowed_site_emp_codes is not None:
-                queryset = queryset.filter(employeeId__in=allowed_site_emp_codes)
-            else:
-                queryset = queryset.none()
-        elif user_id:
-            try:
-                emp = Employee.objects.get(id=user_id)
-                queryset = queryset.filter(employeeId=emp.employeeId)
-            except Employee.DoesNotExist:
-                queryset = queryset.none()
+        ctx = resolve_auth_context(self.request)
+        queryset = scope_employee(ctx, super().get_queryset())
         employee_id = self.request.query_params.get('employeeId')
-        status = self.request.query_params.get('status')
+        status_param = self.request.query_params.get('status')
         if employee_id:
-            queryset = queryset.filter(employeeId=employee_id)
-        if status:
-            queryset = queryset.filter(status=status)
+            queryset = queryset.filter(Q(employee_id=employee_id) | Q(employeeId=employee_id) | Q(employee__employeeId=employee_id))
+        if status_param:
+            queryset = queryset.filter(status=status_param)
         return queryset
-class MessageViewSet(viewsets.ModelViewSet):
+
+class MessageViewSet(SecuredOpsViewSet):
     queryset = Message.objects.all().order_by('timestamp')
     serializer_class = MessageSerializer
 
     def get_queryset(self):
-        queryset = super().get_queryset()
-        user_id = self.request.headers.get('X-User-Id')
-        user_role = self.request.headers.get('X-User-Role')
-        org_id = self.request.headers.get('X-Organization-Id')
-        
-        if user_role:
-            user_role = user_role.upper()
-        
-        from django.db.models import Q
-        
-        if user_id and user_id != 'admin':
-            role_groups = ['all']
-            if user_role:
-                role_groups.append(user_role.lower())
-                
+        ctx = resolve_auth_context(self.request)
+        queryset = scope_organization(ctx, super().get_queryset()).filter(sender_employee__isnull=False)
+        queryset = queryset.filter(Q(recipient_employee__isnull=False) | (Q(receiverId__isnull=True) & Q(groupName__isnull=False)))
+        if not ctx.is_global_admin:
+            role_groups = ['all', ctx.role_code.lower()]
+            if is_manager_or_admin(ctx.principal):
+                role_groups.append('managers')
             queryset = queryset.filter(
-                Q(senderId=user_id) | 
-                Q(receiverId=user_id) | 
-                Q(groupName__in=role_groups)
+                Q(sender_employee_id=ctx.user_id) | Q(recipient_employee_id=ctx.user_id)
+                | Q(recipient_employee__isnull=True, groupName__in=role_groups)
             )
-            
         group = self.request.query_params.get('groupName')
-        if group:
-            queryset = queryset.filter(groupName=group)
-            
-        return queryset
+        return queryset.filter(groupName=group) if group else queryset
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        ctx = resolve_auth_context(self.request)
+        sender = employee_target(ctx)
+        identifier = serializer.validated_data.get("receiverId")
+        group = serializer.validated_data.get("groupName")
+        if bool(identifier) == bool(group):
+            raise ValidationError("Specify one message recipient or group.")
+        recipient = None
+        if identifier:
+            recipient = Employee.objects.select_for_update().filter(
+                organization_id=sender.organization_id, is_deleted=False, pk=identifier,
+            ).first()
+            if recipient is None:
+                raise ValidationError({"receiverId": "Recipient is outside the organization."})
+        serializer.save(
+            organization_id=sender.organization_id, sender_employee=sender,
+            recipient_employee=recipient, senderId=sender.pk,
+            receiverId=recipient.pk if recipient else None, readBy=[],
+        )
+
+    def perform_update(self, serializer):
+        if serializer.instance.sender_employee_id != resolve_auth_context(self.request).user_id:
+            raise PermissionDenied("Only the sender can edit the message.")
+        super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        if instance.sender_employee_id != resolve_auth_context(self.request).user_id:
+            raise PermissionDenied("Only the sender can delete the message.")
+        instance.delete()
 
     @action(detail=True, methods=['post'])
     def mark_read(self, request, pk=None):
+        ctx = resolve_auth_context(request)
         message = self.get_object()
-        user_id = request.headers.get('X-User-Id')
-        if not user_id:
-            return Response({"error": "User ID required"}, status=status.HTTP_400_BAD_REQUEST)
-        
+        user_id = ctx.user_id
+
         # Normalize readBy — it may be a string in older records
         read_by = message.readBy if isinstance(message.readBy, list) else []
-        
+
         if any(r.get('userId') == user_id for r in read_by):
             return Response({"status": "already read"})
-            
+
         read_by.append({
             "userId": user_id,
             "readAt": datetime.now().isoformat()
         })
         message.readBy = read_by
-        message.save()
+        message.save(update_fields=['readBy'])
         return Response({"status": "marked read"})
 
 
-class RegularizationRequestViewSet(viewsets.ModelViewSet):
+class RegularizationRequestViewSet(SecuredOpsViewSet):
     queryset = RegularizationRequest.objects.all().order_by('-timestamp')
     serializer_class = RegularizationRequestSerializer
-    
+
     def get_queryset(self):
-        queryset = super().get_queryset()
+        ctx = resolve_auth_context(self.request)
+        queryset = scope_employee(ctx, super().get_queryset())
         employeeId = self.request.query_params.get('employeeId')
-        status = self.request.query_params.get('status')
+        status_param = self.request.query_params.get('status')
         if employeeId:
-            queryset = queryset.filter(employeeId=employeeId)
-        if status:
-            queryset = queryset.filter(status=status)
+            queryset = queryset.filter(Q(employee_id=employeeId) | Q(employeeId=employeeId))
+        if status_param:
+            queryset = queryset.filter(status=status_param)
         return queryset
 
+    def perform_create(self, serializer):
+        with transaction.atomic():
+            self.save_employee_record(serializer, resolve_auth_context(self.request), status='Pending')
+
+    @transaction.atomic
     def perform_update(self, serializer):
-        instance = serializer.save()
-        if instance.status == 'Approved':
-            try:
-                from .models import Employee, AttendanceEntry, TrackingEntry
-                from django.utils import timezone
-                from datetime import datetime, time
-                emp = Employee.objects.get(employeeId=instance.employeeId)
-                att = AttendanceEntry.objects.filter(employeeCode=emp.employeeId, date=instance.date).first()
-                if not att:
-                    att = AttendanceEntry.objects.filter(employeeName=emp.fullName, date=instance.date).first()
-                
+        ctx = resolve_auth_context(self.request)
+        instance = serializer.instance
+
+        if not is_manager_or_admin(ctx.principal):
+            raise PermissionDenied("Employees cannot approve, deny, or modify regularization status.")
+
+        req_emp = ctx.principal.employee
+        if req_emp and instance.employee_id == req_emp.pk and not ctx.is_global_admin:
+            raise PermissionDenied("Self-approval of regularization requests is not permitted.")
+
+        target_emp = get_authorized_employee_queryset(ctx).select_related(None).select_for_update().filter(
+            pk=instance.employee_id,
+            organization_id=instance.organization_id,
+        ).first()
+        if not target_emp:
+            raise PermissionDenied("Target employee is outside your authorized scope.")
+
+        new_status = serializer.validated_data.get('status', instance.status)
+        if new_status not in ('Pending', 'Approved', 'Denied'):
+            raise ValidationError({"status": "Invalid regularization status."})
+
+        with transaction.atomic():
+            updated = serializer.save(
+                employeeId=instance.employeeId,
+                employeeName=instance.employeeName,
+                date=instance.date,
+                type=instance.type,
+                requestedTime=instance.requestedTime,
+                reason=instance.reason,
+            )
+
+            Alert.objects.create(
+                type='tracking_update',
+                message=(
+                    f"Regularization for {updated.employeeName} ({updated.date}) "
+                    f"marked {updated.status} by {ctx.principal.full_name} at {timezone.now().isoformat()}."
+                ),
+                severity='low',
+                organization_id=updated.organization_id,
+                subject_employee_id=updated.employee_id,
+                relatedEntityId=updated.employeeId,
+                relatedEntityType='employee',
+            )
+
+            if updated.status == 'Approved':
+                att = AttendanceEntry.objects.filter(
+                    employee=target_emp,
+                    organization_id=updated.organization_id,
+                    date=updated.date,
+                ).first()
+
                 if not att:
                     att = AttendanceEntry.objects.create(
-                        employeeName=emp.fullName,
-                        employeeCode=emp.employeeId,
-                        designation=emp.designation or 'Employee',
-                        date=instance.date,
+                        employee=target_emp,
+                        organization_id=updated.organization_id,
+                        employeeName=target_emp.fullName,
+                        employeeCode=target_emp.employeeId,
+                        designation=target_emp.designation or 'Employee',
+                        date=updated.date,
                         scheduledShift="09:00 - 18:00",
-                        status="present"
+                        status="present",
                     )
 
-                if instance.type == 'Check In':
-                    att.actualCheckIn = instance.requestedTime
+                if updated.type == 'Check In':
+                    att.actualCheckIn = updated.requestedTime
                     att.actualCheckOut = None
                     att.totalHoursWorked = 0.0
-                elif instance.type == 'Check Out':
-                    att.actualCheckOut = instance.requestedTime
-                elif instance.type == 'Both':
-                    times = instance.requestedTime.split(' - ')
+                elif updated.type == 'Check Out':
+                    att.actualCheckOut = updated.requestedTime
+                elif updated.type == 'Both':
+                    times = updated.requestedTime.split(' - ')
                     if len(times) == 2:
                         att.actualCheckIn = times[0].strip()
                         att.actualCheckOut = times[1].strip()
-                
+
                 att.isRegularized = True
 
                 if att.actualCheckIn:
-                    try:
-                        trk = TrackingEntry.objects.filter(employeeId=emp.employeeId, date=instance.date).first()
-                        
-                        def parse_time_for_trk(time_str):
-                            for fmt in ["%H:%M", "%I:%M %p", "%I:%M%p"]:
-                                try:
-                                    t = datetime.strptime(time_str.strip(), fmt).time()
-                                    dt = datetime.combine(instance.date, t)
-                                    return timezone.make_aware(dt) if timezone.is_aware(timezone.now()) else dt
-                                except ValueError:
-                                    continue
-                            return None
+                    trk = TrackingEntry.objects.filter(
+                        employee=target_emp,
+                        organization_id=updated.organization_id,
+                        date=updated.date,
+                    ).first()
 
-                        check_in_dt = parse_time_for_trk(att.actualCheckIn)
-                        check_out_dt = parse_time_for_trk(att.actualCheckOut) if att.actualCheckOut else None
-                        
-                        if not trk and check_in_dt:
-                            TrackingEntry.objects.create(
-                                employeeId=emp.employeeId,
-                                employeeName=emp.fullName,
-                                role=emp.designation or 'Employee',
-                                currentLocation='Regularized',
-                                checkInTime=check_in_dt,
-                                checkOutTime=check_out_dt,
-                                status='online' if not check_out_dt else 'completed',
-                                date=instance.date
-                            )
-                        elif trk:
-                            # Update existing tracking entry to match regularized times
-                            if check_in_dt:
-                                trk.checkInTime = check_in_dt
-                            
-                            if instance.type == 'Check In':
-                                trk.checkOutTime = None
-                                trk.status = 'online'
-                            elif check_out_dt:
-                                trk.checkOutTime = check_out_dt
-                                trk.status = 'completed'
-                            trk.save()
-                    except Exception as e:
-                        print(f"Error creating/updating TrackingEntry: {e}")
+                    def parse_time_for_trk(time_str):
+                        for fmt in ["%H:%M", "%I:%M %p", "%I:%M%p"]:
+                            try:
+                                t = datetime.strptime(time_str.strip(), fmt).time()
+                                dt = datetime.combine(updated.date, t)
+                                return timezone.make_aware(dt) if timezone.is_aware(timezone.now()) else dt
+                            except ValueError:
+                                continue
+                        return None
+
+                    check_in_dt = parse_time_for_trk(att.actualCheckIn)
+                    check_out_dt = parse_time_for_trk(att.actualCheckOut) if att.actualCheckOut else None
+
+                    if not trk and check_in_dt:
+                        TrackingEntry.objects.create(
+                            employee=target_emp,
+                            organization_id=updated.organization_id,
+                            employeeId=target_emp.employeeId,
+                            employeeName=target_emp.fullName,
+                            role=target_emp.designation or 'Employee',
+                            currentLocation='Regularized',
+                            checkInTime=check_in_dt,
+                            checkOutTime=check_out_dt,
+                            status='online' if not check_out_dt else 'completed',
+                            date=updated.date,
+                        )
+                    elif trk:
+                        if check_in_dt:
+                            trk.checkInTime = check_in_dt
+                        if updated.type == 'Check In':
+                            trk.checkOutTime = None
+                            trk.status = 'online'
+                        elif check_out_dt:
+                            trk.checkOutTime = check_out_dt
+                            trk.status = 'completed'
+                        trk.save()
 
                 if att.actualCheckIn and att.actualCheckOut:
                     try:
@@ -1106,103 +944,67 @@ class RegularizationRequestViewSet(viewsets.ModelViewSet):
                                 except ValueError:
                                     continue
                             raise ValueError(f"Time data '{time_str}' does not match any format")
-                        
+
                         in_time = parse_time(att.actualCheckIn)
                         out_time = parse_time(att.actualCheckOut)
                         diff = (out_time - in_time).total_seconds() / 3600.0
                         if diff < 0:
                             diff += 24.0
                         att.totalHoursWorked = round(diff, 2)
-                    except Exception as e:
-                        print(f"Error calculating total hours: {e}")
+                    except Exception:
                         pass
                 att.save()
-            except Exception as e:
-                print(f"Error updating attendance entry on regularization: {e}")
 
-class VehicleConfigViewSet(viewsets.ModelViewSet):
+class VehicleConfigViewSet(SecuredOpsViewSet):
     queryset = VehicleConfig.objects.all()
     serializer_class = VehicleConfigSerializer
 
+    def get_queryset(self):
+        return scope_organization(resolve_auth_context(self.request), super().get_queryset())
+
+    def perform_update(self, serializer):
+        if not is_admin_or_global(resolve_auth_context(self.request).principal):
+            raise PermissionDenied("Only administrators can edit vehicle settings.")
+        super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        if not is_admin_or_global(resolve_auth_context(self.request).principal):
+            raise PermissionDenied("Only administrators can delete vehicle settings.")
+        instance.delete()
+
+
 
 class DashboardStatsView(APIView):
+    authentication_classes = [EmployeeSessionAuthentication]
+    permission_classes = [IsAuthenticatedPrincipal, IsEmployeePrincipal]
     """
     PERFORMANCE: Single aggregated endpoint that returns all KPI dashboard metrics.
-    Replaces 6 separate API calls (employees, tracking, alerts, projects, expenses, leaves)
-    with one request using server-side COUNT/SUM aggregations.
     """
     def get(self, request):
-        from core.models import Employee, Project
-        user_id = request.headers.get('X-User-Id')
-        user_role = request.headers.get('X-User-Role', '').upper()
-        org_id = request.headers.get('X-Organization-Id')
+        from core.models import Project
+        ctx = resolve_auth_context(request)
         today = timezone.now().date()
 
-        # --- Resolve employee scope ---
-        emp_qs = Employee.objects.filter(is_deleted=False, accountStatus=True)
-        if org_id and org_id != 'null':
-            emp_qs = emp_qs.filter(organization_id=org_id)
-        elif user_id and user_id != 'admin':
-            try:
-                req_emp = Employee.objects.get(id=user_id)
-                if req_emp.organization:
-                    emp_qs = emp_qs.filter(organization=req_emp.organization)
-            except Employee.DoesNotExist:
-                pass
+        emp_qs = get_authorized_employee_queryset(ctx).filter(accountStatus=True)
 
-        # Restrict by site if needed
-        if user_role not in ('ADMIN',) and user_id and user_id != 'admin':
-            allowed_emp_codes = get_site_restricted_employee_codes(user_id, user_role)
-            if allowed_emp_codes is not None:
-                emp_qs = emp_qs.filter(employeeId__in=allowed_emp_codes)
-
-        emp_ids_list = list(emp_qs.values_list('employeeId', flat=True))
         total_employees = emp_qs.count()
-
-        # --- Tracking (today only) ---
-        tracking_qs = TrackingEntry.objects.filter(date=today, employeeId__in=emp_ids_list)
+        tracking_qs = scope_employee(ctx, TrackingEntry.objects.all()).filter(date=today)
         online_count = tracking_qs.filter(status='online').count()
         site_visits_today = tracking_qs.count()
-        distance_agg = tracking_qs.aggregate(total=Sum('travelDistance'))
-        total_distance = round(distance_agg['total'] or 0, 1)
+        total_distance = round(tracking_qs.aggregate(total=Sum('travelDistance'))['total'] or 0, 1)
 
-        # --- Alerts ---
-        alert_qs = Alert.objects.filter(resolved=False)
-        if org_id and org_id != 'null':
-            from django.db.models import Q as DQ
-            alert_qs = alert_qs.filter(
-                DQ(relatedEntityId__in=emp_ids_list) |
-                DQ(relatedEntityId__isnull=True) |
-                DQ(relatedEntityId='')
-            )
+        alerts = scope_alerts(ctx, Alert.objects.all())
+        alert_qs = alerts.filter(resolved=False)
         total_alerts = alert_qs.count()
         high_priority_alerts = alert_qs.filter(severity='high').count()
-        alerts_today = Alert.objects.filter(
-            timestamp__date=today,
-            relatedEntityId__in=emp_ids_list
-        ).count() if emp_ids_list else 0
+        alerts_today = alerts.filter(timestamp__date=today).count()
 
-        # --- Projects ---
-        proj_qs = Project.objects.filter(is_deleted=False)
-        if org_id and org_id != 'null':
-            proj_qs = proj_qs.filter(organization_id=org_id)
-        active_projects = proj_qs.filter(status__in=['Active', 'In Progress', 'in-progress']).count()
-        delayed_projects = proj_qs.filter(status__iexact='Delayed').count()
-
-        # --- Expenses ---
-        pending_expenses = TravelExpense.objects.filter(
-            status='pending', employeeId__in=emp_ids_list
-        ).count() if emp_ids_list else 0
-
-        # --- Leave Requests ---
-        pending_leaves = LeaveRequest.objects.filter(
-            status='pending', employeeId__in=emp_ids_list
-        ).count() if emp_ids_list else 0
-
-        # --- Attendance today ---
-        attendance_today = AttendanceEntry.objects.filter(
-            date=today, employeeCode__in=emp_ids_list
-        ).count() if emp_ids_list else 0
+        projects = scope_organization(ctx, Project.objects.filter(is_deleted=False))
+        active_projects = projects.filter(status__in=['Active', 'In Progress', 'in-progress']).count()
+        delayed_projects = projects.filter(status__iexact='Delayed').count()
+        pending_expenses = scope_employee(ctx, TravelExpense.objects.all()).filter(status='pending').count()
+        pending_leaves = scope_employee(ctx, LeaveRequest.objects.all()).filter(status__iexact='pending').count()
+        attendance_today = scope_employee(ctx, AttendanceEntry.objects.all()).filter(date=today).count()
 
         return Response({
             'totalEmployees': total_employees,

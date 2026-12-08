@@ -10,13 +10,14 @@ import { toast } from "sonner";
 import { useMasterData, Vendor } from "@/contexts/MasterDataContext";
 
 export function VendorsTab() {
-  const { vendors, setVendors } = useMasterData();
+  const { vendors, setVendors, locations } = useMasterData();
   const [searchQuery, setSearchQuery] = useState("");
   const [showModal, setShowModal] = useState(false);
   const [modalMode, setModalMode] = useState<"add" | "edit">("add");
   const [selectedVendor, setSelectedVendor] = useState<Vendor | null>(null);
   
   // Form state
+  const [vendorPassword, setVendorPassword] = useState("");
   const [formData, setFormData] = useState<Partial<Vendor>>({});
   
   // Auth state
@@ -26,9 +27,6 @@ export function VendorsTab() {
 
   const getHeaders = () => ({
     'Content-Type': 'application/json',
-    'X-User-Id': sessionStorage.getItem("userId") || "",
-    'X-User-Role': sessionStorage.getItem("userRole") || "",
-    'X-Organization-Id': sessionStorage.getItem("organizationId") || "",
   });
 
   const filteredVendors = useMemo(() => {
@@ -76,6 +74,7 @@ export function VendorsTab() {
   const handleAdd = () => {
     setModalMode("add");
     setFormData({ status: "Active", type: "Distributor" });
+    setVendorPassword("");
     setShowModal(true);
   };
 
@@ -83,23 +82,24 @@ export function VendorsTab() {
     setModalMode("edit");
     setSelectedVendor(vendor);
     setFormData(vendor);
+    setVendorPassword("");
     setShowModal(true);
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm("Are you sure you want to delete this vendor?")) return;
+    if (!confirm("Are you sure you want to deactivate this vendor?")) return;
     
     try {
-      const BASE_INV = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api/inventory` : `/api/inventory`;
+      const BASE_INV = "/api/inventory";
       const res = await fetch(`${BASE_INV}/vendors/${id}/`, {
         method: 'DELETE',
         headers: getHeaders(),
       });
       if (res.ok) {
-        setVendors(vendors.filter(v => v.id !== id));
-        toast.success("Vendor deleted successfully");
+        setVendors(vendors.map(v => v.id === id ? { ...v, status: "Inactive" } : v));
+        toast.success("Vendor deactivated");
       } else {
-        toast.error("Failed to delete vendor");
+        toast.error("Failed to deactivate vendor");
       }
     } catch (e) {
       toast.error("Network error");
@@ -113,11 +113,11 @@ export function VendorsTab() {
     }
 
     try {
-      const BASE_INV = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api/inventory` : `/api/inventory`;
+      const BASE_INV = "/api/inventory";
       const isEdit = modalMode === "edit";
       const url = isEdit ? `${BASE_INV}/vendors/${selectedVendor?.id}/` : `${BASE_INV}/vendors/`;
       
-      const payload = { ...formData };
+      const payload = { ...formData, ...(vendorPassword ? { password: vendorPassword } : {}) };
       if (!payload.type) payload.type = "Distributor";
 
       const res = await fetch(url, {
@@ -135,10 +135,11 @@ export function VendorsTab() {
           setVendors([...vendors, saved]);
           toast.success("Vendor created successfully");
         }
+        setVendorPassword("");
         setShowModal(false);
       } else {
         const err = await res.json();
-        toast.error(err.error || "Failed to save vendor");
+        toast.error(err.detail || err.password?.[0] || err.email?.[0] || err.linkedWarehouse?.[0] || "Failed to save vendor");
       }
     } catch (e) {
       toast.error("Network error");
@@ -224,6 +225,20 @@ export function VendorsTab() {
                 onChange={(e) => setFormData({...formData, address: e.target.value})} 
                 placeholder="Enter address"
               />
+            </div>
+            <div className="space-y-2">
+              <Label>Warehouse</Label>
+              <Select value={formData.linkedWarehouse} onValueChange={(linkedWarehouse) => setFormData({...formData, linkedWarehouse})}>
+                <SelectTrigger><SelectValue placeholder="Select a warehouse" /></SelectTrigger>
+                <SelectContent>
+                  {locations.map(location => <SelectItem key={location.id} value={location.id}>{location.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="vendor-password">Vendor password</Label>
+              <Input id="vendor-password" type="password" autoComplete="new-password"
+                value={vendorPassword} onChange={event => setVendorPassword(event.target.value)} />
             </div>
             <div className="space-y-2">
               <Label>Status</Label>

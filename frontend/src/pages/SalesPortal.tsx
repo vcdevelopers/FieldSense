@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "@/contexts/AuthContext";
+import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Activity,
@@ -152,8 +154,13 @@ function SalesPortalContent() {
     document.documentElement.classList.toggle("dark", isDark);
   }, [isDark]);
 
-  const handleLogout = () => {
-    sessionStorage.clear();
+  const { logout } = useAuth();
+  const handleLogout = async () => {
+    const res = await logout();
+    if (!res.ok) {
+      toast.error(res.error || "Logout failed. Please try again.");
+      return;
+    }
     navigate("/login");
   };
 

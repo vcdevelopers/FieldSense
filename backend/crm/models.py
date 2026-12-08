@@ -1,7 +1,8 @@
 from django.db import models
-from core.models import generate_uuid, Employee
+from core.models import generate_uuid, Employee, Organization
 
 class Distributor(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     distributorId = models.CharField(max_length=50, unique=True)
     firmName = models.CharField(max_length=200)
@@ -75,6 +76,8 @@ class Distributor(models.Model):
         return self.firmName
 
 class Territory(models.Model):
+    sales_employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     name = models.CharField(max_length=200)
     REGION_CHOICES = (('North', 'North'), ('South', 'South'), ('East', 'East'), ('West', 'West'))
@@ -90,6 +93,12 @@ class Territory(models.Model):
 
     def __str__(self):
         return self.name
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['organization', 'sales_employee'], name='crm_territory_scope_idx'),
+        ]
+
 
 class SalesExecutive(models.Model):
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
@@ -113,6 +122,9 @@ class SalesExecutive(models.Model):
         return self.fullName
 
 class SalesTarget(models.Model):
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    sales_territory = models.ForeignKey(Territory, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     employeeId = models.CharField(max_length=50) # Link to Employee ID
     territoryId = models.CharField(max_length=50) # Link to Territory ID
@@ -129,9 +141,24 @@ class SalesTarget(models.Model):
     def __str__(self):
         return f"{self.period} - {self.productCategory}"
 
+    class Meta:
+        indexes = [
+            models.Index(fields=['organization', 'employee', 'period'], name='crm_salestarget_scope_idx'),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(organization__isnull=True) | models.Q(employee__isnull=False, sales_territory__isnull=False),
+                name='crm_salestarget_verified_owner',
+            ),
+        ]
+
+
 class DistributorLink(models.Model):
+    sales_employees = models.ManyToManyField(Employee, blank=True, related_name="+")
+    sales_territory = models.ForeignKey(Territory, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
-    distributorId = models.ForeignKey(Distributor, on_delete=models.CASCADE)
+    distributorId = models.ForeignKey(Distributor, on_delete=models.PROTECT)
     firmName = models.CharField(max_length=200)
     assignedTerritoryId = models.CharField(max_length=50)
     assignedSalesExecutiveIds = models.JSONField(default=list)
@@ -167,7 +194,20 @@ class DistributorLink(models.Model):
     def __str__(self):
         return f"{self.firmName} Link"
 
+    class Meta:
+        indexes = [
+            models.Index(fields=['organization', 'sales_territory'], name='crm_distributorlink_scope_idx'),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(organization__isnull=True) | models.Q(sales_territory__isnull=False),
+                name='crm_distributorlink_verified_owner',
+            ),
+        ]
+
+
 class Lead(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     name = models.CharField(max_length=200)
     company = models.CharField(max_length=200)
@@ -184,6 +224,7 @@ class Lead(models.Model):
         return self.name
 
 class Customer(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
     name = models.CharField(max_length=200)
     company = models.CharField(max_length=200)

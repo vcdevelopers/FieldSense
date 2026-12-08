@@ -1,4 +1,6 @@
 import { useState, useEffect } from "react";
+import { useAuth } from "@/contexts/AuthContext";
+import { fetchScopedReport } from "@/lib/scopedReport";
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
@@ -127,6 +129,7 @@ const reportModules: ReportConfig[] = [
 
 export const ReportsTab = () => {
   const logoSrc = useTransparentLogo();
+  const { user } = useAuth();
   const { employees, territories, distributors, roles, rolePermissions } = useMasterData();
   const [selectedModule, setSelectedModule] = useState<ReportModule>("sales-executive");
   const today = new Date();
@@ -142,16 +145,14 @@ export const ReportsTab = () => {
   const [includeRemarks, setIncludeRemarks] = useState(false);
   const [groupBy, setGroupBy] = useState<"employee" | "territory" | "distributor">("employee");
   const [remarks, setRemarks] = useState("");
-  const [isGenerating, setIsGenerating] = useState(false);
   const [generatedReport, setGeneratedReport] = useState<boolean>(false);
   const [showPreview, setShowPreview] = useState(false);
 
   // --- PERMISSION CHECKS ---
-  const rawRole = sessionStorage.getItem("userRole") || "employee";
-  const userName = sessionStorage.getItem("userName") || "";
+  const rawRole = user?.roleCode || "";
   const currentRole = roles?.find(r => r.roleCode?.toLowerCase() === rawRole.toLowerCase());
   const reportsPerm = rolePermissions?.find(p => p.roleId === currentRole?.id && p.module === "Reports");
-  const isGlobalAdmin = sessionStorage.getItem("isGlobalAdmin") === "true";
+  const isGlobalAdmin = !!user?.isGlobalAdmin;
   const isAdmin = rawRole.toLowerCase() === "admin" || isGlobalAdmin;
 
   const canExport = !!(isAdmin || reportsPerm?.export);
@@ -161,53 +162,52 @@ export const ReportsTab = () => {
   const [reportData, setReportData] = useState<any[]>([]);
   const [summaryMetrics, setSummaryMetrics] = useState<any[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(false);
-  
-  useEffect(() => {
-    const fetchReportData = async () => {
-      setIsLoadingData(true);
-      try {
-        const queryParams = new URLSearchParams({
-          module: selectedModule,
-          from: dateRange.from,
-          to: dateRange.to,
-          employee: selectedEmployee,
-          territory: selectedTerritory,
-          distributor: selectedDistributor
-        });
-        
-        const response = await fetch(`/api/ops/reports/?${queryParams.toString()}`);
-        if (response.ok) {
-          const data = await response.json();
-          let finalData = data.data;
-          if (!isAdmin) {
-             finalData = finalData.filter((row: any) => row.employee === userName || row.assignee === userName);
-          }
-          setReportData(finalData);
-          setSummaryMetrics(data.summary);
-        }
-      } catch (error) {
-        console.error('Failed to fetch report data:', error);
-      } finally {
-        setIsLoadingData(false);
-      }
-    };
-    
-    fetchReportData();
-  }, [selectedModule, dateRange, selectedEmployee, selectedTerritory, selectedDistributor, isAdmin, userName]);
+  const [reportError, setReportError] = useState("");
+  const accountId = user?.id;
+  const organizationId = user?.isGlobalAdmin ? sessionStorage.getItem("organizationId") : user?.organizationId;
 
-  // Filter employees dropdown if not admin
-  const availableEmployees = isAdmin ? employees : employees.filter(e => e.fullName === userName);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setReportData([]);
+    setSummaryMetrics([]);
+    setReportError("");
+    setGeneratedReport(false);
+    setShowPreview(false);
+    setIsLoadingData(!!accountId);
+
+    if (accountId) {
+      fetchScopedReport({
+        module: selectedModule,
+        from: dateRange.from,
+        to: dateRange.to,
+        employee: selectedEmployee,
+        territory: selectedTerritory,
+        distributor: selectedDistributor,
+      }, signal).then(report => {
+        if (signal.aborted) return;
+        setReportData(report.data);
+        setSummaryMetrics(report.summary);
+      }).catch(error => {
+        if (!signal.aborted) setReportError(error instanceof Error ? error.message : "Unable to load this report.");
+      }).finally(() => {
+        if (!signal.aborted) setIsLoadingData(false);
+      });
+    }
+    return () => controller.abort();
+  }, [selectedModule, dateRange, selectedEmployee, selectedTerritory, selectedDistributor, accountId, organizationId]);
+
+  // /api/employees/ already returns the server-authorized employees for this session.
+  const availableEmployees = employees;
 
   const handleGenerateReport = () => {
-    setIsGenerating(true);
-    setTimeout(() => {
-      setIsGenerating(false);
-      setGeneratedReport(true);
-      setShowPreview(true);
-    }, 2000);
+    if (isLoadingData || reportError) return;
+    setGeneratedReport(true);
+    setShowPreview(true);
   };
 
   const handleExport = async (format: "pdf" | "excel") => {
+    if (!canExport || isLoadingData || reportError) return;
     const fileName = `Report_${currentModuleConfig.title.replace(/\s+/g, "_")}_${dateRange.from}_to_${dateRange.to}${selectedEmployee !== "all" ? `_${selectedEmployee}` : ""}`;
     
     // Calculate Grand Total for meeting-travel
@@ -235,7 +235,7 @@ export const ReportsTab = () => {
       const worksheet = workbook.addWorksheet('Report');
 
       if (currentModuleConfig.module === 'meeting-travel') {
-        const emp = employees.find(e => e.id === selectedEmployee) || employees.find(e => e.fullName === selectedEmployee);
+        const emp = availableEmployees.find(e => e.id === selectedEmployee);
         
         // Add header rows
         const row1 = worksheet.addRow(["CROPRISE AGROCHEM LIMITED"]);
@@ -350,7 +350,7 @@ export const ReportsTab = () => {
       let startY = 30;
       
       if (currentModuleConfig.module === 'meeting-travel') {
-        const emp = employees.find(e => e.id === selectedEmployee) || employees.find(e => e.fullName === selectedEmployee);
+        const emp = availableEmployees.find(e => e.id === selectedEmployee);
         
         doc.setFontSize(14);
         doc.text("CROPRISE AGROCHEM LIMITED", 14, 15);
@@ -777,13 +777,14 @@ export const ReportsTab = () => {
             </div>
 
             {/* Generate Button */}
+            {reportError && <p role="alert" className="text-sm text-destructive">{reportError}</p>}
             <Button
               className="w-full"
               size="lg"
               onClick={handleGenerateReport}
-              disabled={isGenerating}
+              disabled={isLoadingData || !!reportError}
             >
-              {isGenerating ? (
+              {isLoadingData ? (
                 <>
                   <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
                   Generating...

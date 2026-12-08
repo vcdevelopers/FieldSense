@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from core.services.password_service import hash_raw_password
 from .models import Organization, Site, Role, Department, StatusMaster, Project, Employee, RolePermission, ReportingManager, RegistrationRequest, Task, Document, PermissionRequest, RouteAnalytics, Territory
 
 class OrganizationSerializer(serializers.ModelSerializer):
@@ -61,6 +62,37 @@ class EmployeeSerializer(serializers.ModelSerializer):
     class Meta:
         model = Employee
         fields = '__all__'
+        read_only_fields = ('is_global_admin',)
+        extra_kwargs = {
+            'password': {'write_only': True, 'required': False},
+            'is_global_admin': {'read_only': True},
+        }
+
+    def validate(self, attrs):
+        # Prevent API callers from removing an employee's organization or assigning a global ADMIN role
+        if self.instance is not None and 'organization' in attrs:
+            if self.instance.organization is not None and attrs['organization'] is None:
+                raise serializers.ValidationError({"organization": "Organization cannot be removed from an existing employee."})
+        role = attrs.get('roleId')
+        if role and role.roleCode and role.roleCode.upper() == 'ADMIN' and role.organization is None:
+            target_org = attrs.get('organization', getattr(self.instance, 'organization', None))
+            if target_org is None:
+                raise serializers.ValidationError({"roleId": "Global administrator accounts must be provisioned via CLI."})
+        return attrs
+
+    def create(self, validated_data):
+        raw_password = validated_data.get('password')
+        if raw_password:
+            validated_data['password'] = hash_raw_password(raw_password)
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        raw_password = validated_data.get('password')
+        if raw_password:
+            validated_data['password'] = hash_raw_password(raw_password)
+        else:
+            validated_data.pop('password', None)
+        return super().update(instance, validated_data)
 
 class RolePermissionSerializer(serializers.ModelSerializer):
     class Meta:
@@ -78,6 +110,15 @@ class RegistrationRequestSerializer(serializers.ModelSerializer):
     class Meta:
         model = RegistrationRequest
         fields = '__all__'
+        extra_kwargs = {
+            'password': {'write_only': True},
+        }
+
+    def create(self, validated_data):
+        raw_password = validated_data.get('password')
+        if raw_password:
+            validated_data['password'] = hash_raw_password(raw_password)
+        return super().create(validated_data)
 
 class ProjectSerializer(serializers.ModelSerializer):
     assignedEmployeeNames = serializers.SerializerMethodField()
