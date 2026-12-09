@@ -34,45 +34,84 @@ class ErrorBoundary extends React.Component<any, any> {
   }
 }
 
-// Monkey patch fetch to universally inject User/Organization identity headers
+import {
+  classifyAuthResponse,
+  getCsrfTokenFromCookie,
+  getLegacyCompatibilityHeaders,
+  setTenantApiHeaders,
+  isAuthEndpoint,
+  isSameOriginApiRequest,
+  isUnsafeHttpMethod,
+  notifySessionExpired,
+} from "./lib/authClient";
+
+// Centralized fetch interceptor for same-origin /api/ requests
 const originalFetch = window.fetch;
 window.fetch = async function (...args) {
-  let [resource, config] = args;
-  
-  let url = '';
-  if (typeof resource === 'string') {
+  const [resource, initConfig] = args;
+
+  let url = "";
+  let requestMethod = initConfig?.method;
+  if (typeof resource === "string") {
     url = resource;
   } else if (resource instanceof URL) {
     url = resource.toString();
-  } else if (resource && typeof resource === 'object' && 'url' in resource) {
-    url = (resource as any).url || '';
-  }
-
-  if (url.startsWith('/api/') || url.includes('/api/')) {
-    config = config || {};
-    const headersObj = config.headers || {};
-    
-    // Normalize keys to find case-insensitive matches
-    const hasOrgId = Object.keys(headersObj).some(k => k.toLowerCase() === 'x-organization-id');
-    const hasUserId = Object.keys(headersObj).some(k => k.toLowerCase() === 'x-user-id');
-    const hasUserRole = Object.keys(headersObj).some(k => k.toLowerCase() === 'x-user-role');
-
-    config.headers = {
-      ...headersObj,
-    };
-
-    if (!hasUserId) {
-      config.headers['X-User-Id'] = sessionStorage.getItem('userId') || '';
-    }
-    if (!hasUserRole) {
-      config.headers['X-User-Role'] = sessionStorage.getItem('userRole') || '';
-    }
-    if (!hasOrgId) {
-      config.headers['X-Organization-Id'] = sessionStorage.getItem('organizationId') || 'null';
+  } else if (resource && typeof resource === "object" && "url" in resource) {
+    url = (resource as Request).url || "";
+    if (!requestMethod) {
+      requestMethod = (resource as Request).method;
     }
   }
-  
-  return originalFetch(resource, config);
+
+  if (!isSameOriginApiRequest(url)) {
+    return originalFetch(resource, initConfig);
+  }
+
+  const config: RequestInit = { ...(initConfig || {}) };
+  if (!config.credentials) {
+    config.credentials = "include";
+  }
+
+  const headers = new Headers(config.headers || (resource instanceof Request ? resource.headers : undefined));
+  headers.delete("X-User-Id");
+  headers.delete("X-User-Role");
+  headers.delete("X-Organization-Id");
+
+  if (isUnsafeHttpMethod(requestMethod)) {
+    const csrfToken = getCsrfTokenFromCookie();
+    if (csrfToken && !headers.has("X-CSRFToken")) {
+      headers.set("X-CSRFToken", csrfToken);
+    }
+  }
+
+  const pathname = new URL(url, window.location.origin).pathname;
+  if (!setTenantApiHeaders(pathname, headers) && !isAuthEndpoint(url)) {
+    const legacyHeaders = getLegacyCompatibilityHeaders();
+    for (const [key, value] of Object.entries(legacyHeaders)) {
+      if (!headers.has(key)) {
+        headers.set(key, value);
+      }
+    }
+  }
+
+  config.headers = headers;
+  const response = await originalFetch(resource, config);
+
+  if (!isAuthEndpoint(url) && (response.status === 401 || response.status === 403)) {
+    let detail = "";
+    try {
+      const cloned = response.clone();
+      const body = await cloned.json();
+      detail = body?.detail || body?.error || "";
+    } catch {
+      // Ignore non-JSON error bodies
+    }
+    if (classifyAuthResponse(response.status, detail, url) === "unauthenticated") {
+      notifySessionExpired();
+    }
+  }
+
+  return response;
 };
 
 createRoot(document.getElementById("root")!).render(

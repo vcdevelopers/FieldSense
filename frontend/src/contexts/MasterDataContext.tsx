@@ -1,4 +1,6 @@
 import React, { createContext, useContext, useState, ReactNode, useMemo, useCallback } from "react";
+import { useAuth } from "@/contexts/AuthContext";
+import { getLegacyCompatibilityHeaders } from "@/lib/authClient";
 import {
   Employee,
   Role,
@@ -196,6 +198,7 @@ interface MasterDataContextType {
 const MasterDataContext = createContext<MasterDataContextType | undefined>(undefined);
 
 export function MasterDataProvider({ children }: { children: ReactNode }) {
+  const { status: authStatus, user: authUser } = useAuth();
   // Core state
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
@@ -204,23 +207,21 @@ export function MasterDataProvider({ children }: { children: ReactNode }) {
   const [statusMaster, setStatusMaster] = useState<StatusMaster[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
 
-  // Fetch from backend on mount
+  // Fetch from backend when authenticated user changes
   React.useEffect(() => {
-    // Dynamically detect hostname so mobile devices accessing via local IP can connect
-    const host = window.location.hostname;
+    if (authStatus !== "authenticated" || !authUser) {
+      return;
+    }
+    let cancelled = false;
     const BASE = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api` : `/api`;
     const getHeaders = () => ({
       "Content-Type": "application/json",
-      "X-User-Id": sessionStorage.getItem("userId") || "",
-      "X-User-Role": sessionStorage.getItem("userRole") || "",
-      "X-Organization-Id": sessionStorage.getItem("organizationId") || "",
+      ...getLegacyCompatibilityHeaders(),
     });
-    const get = (url: string) => fetch(url, { headers: getHeaders() }).then(res => res.json()).catch(() => null);
+    const get = (url: string) => fetch(url, { headers: getHeaders(), credentials: "include" }).then(res => res.json()).catch(() => null);
 
     // PERFORMANCE: Phase 1 — Core entities only (needed for app shell, navigation, permissions)
-    // These are fetched immediately on mount. ~8 requests instead of 20+.
     Promise.all([
-      get(`${BASE}/auth/me/`),
       get(`${BASE}/employees/`),
       get(`${BASE}/roles/`),
       get(`${BASE}/departments/`),
@@ -228,15 +229,8 @@ export function MasterDataProvider({ children }: { children: ReactNode }) {
       get(`${BASE}/role-permissions/`),
       get(`${BASE}/reporting-managers/`),
       get(`${BASE}/sites/`),
-    ]).then(([meData, empData, roleData, deptData, statusData, permData, repData, siteData]) => {
-      if (meData && !meData.error) {
-        sessionStorage.setItem("userRole", meData.roleCode);
-        sessionStorage.setItem("isGlobalAdmin", meData.isGlobalAdmin ? "true" : "false");
-        sessionStorage.setItem("modulesEnabled", JSON.stringify(meData.modulesEnabled || []));
-        sessionStorage.setItem("permissions", JSON.stringify(meData.permissions || {}));
-        sessionStorage.setItem("trackingEnabled", meData.trackingEnabled ? "true" : "false");
-        sessionStorage.setItem("defaultDashboard", meData.defaultDashboard || "");
-      }
+    ]).then(([empData, roleData, deptData, statusData, permData, repData, siteData]) => {
+      if (cancelled) return;
       if (Array.isArray(empData)) setEmployees(empData);
       if (Array.isArray(roleData)) setRoles(roleData);
       if (Array.isArray(deptData)) setDepartments(deptData);
@@ -308,19 +302,16 @@ export function MasterDataProvider({ children }: { children: ReactNode }) {
       }, REFRESH_INTERVAL);
     }
 
-    return () => { if (intervalId) clearInterval(intervalId); };
-  }, []);
+    return () => {
+      cancelled = true;
+      if (intervalId) clearInterval(intervalId);
+    };
+  }, [authStatus, authUser?.id]);
 
   // On-demand loader for CRM data — called by SalesExecutiveTab / DistributorMaster on first mount
   const loadCrmData = React.useCallback(() => {
-    const BASE = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api` : `/api`;
-    const getHeaders = () => ({
-      "Content-Type": "application/json",
-      "X-User-Id": sessionStorage.getItem("userId") || "",
-      "X-User-Role": sessionStorage.getItem("userRole") || "",
-      "X-Organization-Id": sessionStorage.getItem("organizationId") || "",
-    });
-    const get = (url: string) => fetch(url, { headers: getHeaders() }).then(res => res.json()).catch(() => null);
+    const BASE = "/api";
+    const get = (url: string) => fetch(url).then(res => res.ok ? res.json() : []).catch(() => []);
     Promise.all([
       get(`${BASE}/crm/distributors/`),
       get(`${BASE}/crm/territories/`),
@@ -342,14 +333,8 @@ export function MasterDataProvider({ children }: { children: ReactNode }) {
 
   // On-demand loader for Inventory data — called by InventoryManagementTab on first mount
   const loadInventoryData = React.useCallback(() => {
-    const BASE = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api` : `/api`;
-    const getHeaders = () => ({
-      "Content-Type": "application/json",
-      "X-User-Id": sessionStorage.getItem("userId") || "",
-      "X-User-Role": sessionStorage.getItem("userRole") || "",
-      "X-Organization-Id": sessionStorage.getItem("organizationId") || "",
-    });
-    const get = (url: string) => fetch(url, { headers: getHeaders() }).then(res => res.json()).catch(() => null);
+    const BASE = "/api";
+    const get = (url: string) => fetch(url).then(res => res.ok ? res.json() : []).catch(() => []);
     Promise.all([
       get(`${BASE}/inventory/products/`),
       get(`${BASE}/inventory/categories/`),

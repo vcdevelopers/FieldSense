@@ -29,16 +29,13 @@ export function WarehousesTab() {
 
   const getHeaders = () => ({
     'Content-Type': 'application/json',
-    'X-User-Id': sessionStorage.getItem("userId") || "",
-    'X-User-Role': sessionStorage.getItem("userRole") || "",
-    'X-Organization-Id': sessionStorage.getItem("organizationId") || "",
   });
 
   useEffect(() => {
     // Fetch live stock levels to calculate warehouse utilization
     const fetchStockLevels = async () => {
       try {
-        const BASE_INV = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api/inventory` : `/api/inventory`;
+        const BASE_INV = "/api/inventory";
         const res = await fetch(`${BASE_INV}/stock-levels/`, { headers: getHeaders() });
         if (res.ok) {
           const data = await res.json();
@@ -133,7 +130,7 @@ export function WarehousesTab() {
     if (!confirm("Are you sure you want to delete this warehouse?")) return;
     
     try {
-      const BASE_INV = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api/inventory` : `/api/inventory`;
+      const BASE_INV = "/api/inventory";
       const res = await fetch(`${BASE_INV}/locations/${id}/`, {
         method: 'DELETE',
         headers: getHeaders(),
@@ -156,7 +153,7 @@ export function WarehousesTab() {
     }
 
     try {
-      const BASE_INV = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api/inventory` : `/api/inventory`;
+      const BASE_INV = "/api/inventory";
       const isEdit = modalMode === "edit";
       const url = isEdit ? `${BASE_INV}/locations/${selectedLocation?.id}/` : `${BASE_INV}/locations/`;
       

@@ -4,6 +4,7 @@ import { Eye, EyeOff, Lock, Mail, Shield, ChevronRight, Info, User, Phone } from
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { motion, AnimatePresence, Variants } from "framer-motion";
+import { useAuth } from "@/contexts/AuthContext";
 
 const containerVariants: Variants = {
   hidden: { opacity: 0, y: 30, scale: 0.95 },
@@ -22,6 +23,7 @@ const itemVariants: Variants = {
 
 const Login = () => {
   const navigate = useNavigate();
+  const { login } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -34,41 +36,17 @@ const Login = () => {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
     setError("");
     setIsLoading(true);
 
     try {
-      const BASE = "";
-
-      const response = await fetch(`${BASE}/api/auth/login/`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        setError(data.error || "Invalid username or password");
-        setIsLoading(false);
+      const result = await login(email, password);
+      if (!result.ok) {
+        setError(result.error || "Invalid username or password");
         return;
       }
-
-      sessionStorage.setItem("userRole", data.roleCode);
-      sessionStorage.setItem("userName", data.fullName || "User");
-      sessionStorage.setItem("employeeId", data.employeeId || "admin");
-      sessionStorage.setItem("userId", data.id || "admin");
-      sessionStorage.setItem("organizationId", data.organizationId || "null");
-      sessionStorage.setItem("isGlobalAdmin", data.isGlobalAdmin ? "true" : "false");
-      sessionStorage.setItem("modulesEnabled", JSON.stringify(data.modulesEnabled || []));
-      sessionStorage.setItem("permissions", JSON.stringify(data.permissions || {}));
-      sessionStorage.setItem("trackingEnabled", data.trackingEnabled ? "true" : "false");
-      sessionStorage.setItem("defaultDashboard", data.defaultDashboard || "");
-      sessionStorage.setItem("isAdminLoggedIn", "true");
-      window.location.replace("/");
-
-    } catch (err) {
-      setError("Network error. Could not connect to the server.");
+      navigate("/", { replace: true });
     } finally {
       setIsLoading(false);
     }

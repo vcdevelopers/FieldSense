@@ -1,9 +1,13 @@
 from rest_framework.views import APIView
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
-from django.db.models import Count, Sum, Avg, Q, Min
-from django.db import models
-from django.utils import timezone
+from django.db.models import Avg, Count, Min, Sum
 import math
+from core.authentication import EmployeeSessionAuthentication
+from core.authorization import get_authorized_employee_queryset, resolve_auth_context
+from core.permissions import IsAuthenticatedPrincipal, IsEmployeePrincipal
+from .ownership import scope_alerts, scope_employee, scope_organization
+from .tracking_quality import is_tracking_location_stale
 
 def haversine(lat1, lon1, lat2, lon2):
     if None in [lat1, lon1, lat2, lon2]: return 0.0
@@ -19,33 +23,46 @@ def haversine(lat1, lon1, lat2, lon2):
     except:
         return 0.0
 
-from core.models import Employee, Document
+from core.models import Document
 from ops.models import EmployeeTask, AttendanceEntry, TrackingEntry, GeoFenceAlert, Alert, LeaveBalance, PerformanceMetric, Meeting
 from crm.models import Territory, SalesTarget, Distributor
+from crm.ownership import scoped_crm
 from inventory.models import Product
+from inventory.access import inventory_manager
 
 class ReportAPIView(APIView):
+    authentication_classes = [EmployeeSessionAuthentication]
+    permission_classes = [IsAuthenticatedPrincipal, IsEmployeePrincipal]
+
     def get(self, request):
+        ctx = resolve_auth_context(request)
         module = request.query_params.get('module', 'sales-executive')
         from_date = request.query_params.get('from')
         to_date = request.query_params.get('to')
         emp_id = request.query_params.get('employee')
+        employees = get_authorized_employee_queryset(ctx)
+        emps = employees.filter(pk=emp_id) if emp_id and emp_id != "all" else employees.exclude(roleId__roleName__icontains="admin")
+
+        def scoped(model):
+            queryset = scope_employee(ctx, model.objects.all())
+            return queryset.filter(employee_id__in=emps.values("pk")) if emp_id and emp_id != "all" else queryset
+
         
         summary = []
         data = []
         
         if module == 'sales-executive':
-            qs = SalesTarget.objects.all()
+            qs = scoped_crm(ctx, SalesTarget.objects.all())
             if emp_id and emp_id != 'all':
-                qs = qs.filter(employeeId=emp_id)
+                qs = qs.filter(employee_id=emp_id)
             
-            total_visits = EmployeeTask.objects.filter(taskType__icontains='visit').count()
+            total_visits = scoped(EmployeeTask).filter(taskType__icontains='visit').count()
             agg = qs.aggregate(total_target=Sum('targetValue'), total_achieved=Sum('achievementValue'))
             total_target = agg['total_target'] or 0
             total_achieved = agg['total_achieved'] or 0
             avg_achievement = (total_achieved / total_target * 100) if total_target > 0 else 0
             
-            distributors_count = Distributor.objects.count()
+            distributors_count = scoped_crm(ctx, Distributor.objects.all()).filter(activeStatus=True).count()
             
             summary = [
                 {"label": "Total Visits", "value": str(int(total_visits)), "trend": "", "icon": "Activity"},
@@ -54,32 +71,31 @@ class ReportAPIView(APIView):
                 {"label": "Active Distributors", "value": str(distributors_count), "trend": "", "icon": "Building2"},
             ]
             
-            emps = Employee.objects.filter(id=emp_id) if emp_id and emp_id != 'all' else Employee.objects.exclude(roleId__roleName__icontains='admin')
 
             # PERFORMANCE: Bulk aggregate per employee to avoid N+1 queries
             emp_ids_list = list(emps.values_list('id', flat=True))
             
             # Aggregate targets per employee in one query
             targets_by_emp = {
-                row['employeeId']: row
-                for row in qs.filter(employeeId__in=emp_ids_list).values('employeeId').annotate(
+                row['employee_id']: row
+                for row in qs.filter(employee_id__in=emp_ids_list).values('employee_id').annotate(
                     total_target=Sum('targetValue'),
                     total_achieved=Sum('achievementValue'),
-                    first_territory=models.Min('territoryId')
+                    first_territory=Min('sales_territory_id')
                 )
             }
             
             # Bulk count visits per employee
             visit_counts = {
-                row['employeeId']: row['count']
-                for row in EmployeeTask.objects.filter(
-                    employeeId__in=emp_ids_list, taskType__icontains='visit'
-                ).values('employeeId').annotate(count=Count('id'))
+                row['employee_id']: row['count']
+                for row in scoped(EmployeeTask).filter(
+                    employee_id__in=emp_ids_list, taskType__icontains='visit'
+                ).values('employee_id').annotate(count=Count('id'))
             }
             
             # Prefetch territory names
             all_territory_ids = [v.get('first_territory') for v in targets_by_emp.values() if v.get('first_territory')]
-            territory_map = {t.id: t.name for t in Territory.objects.filter(id__in=all_territory_ids)}
+            territory_map = {t.id: t.name for t in scoped_crm(ctx, Territory.objects.filter(id__in=all_territory_ids))}
 
             for emp in emps:
                 emp_agg = targets_by_emp.get(emp.id, {})
@@ -101,11 +117,11 @@ class ReportAPIView(APIView):
 
 
         elif module == 'employee-portal':
-            qs = AttendanceEntry.objects.all()
+            qs = scoped(AttendanceEntry)
             
             total_attendance = qs.count()
-            total_tasks = EmployeeTask.objects.filter(status='Completed').count()
-            avg_kpi = PerformanceMetric.objects.aggregate(Avg('value'))['value__avg'] or 0
+            total_tasks = scoped(EmployeeTask).filter(status='Completed').count()
+            avg_kpi = scoped(PerformanceMetric).aggregate(Avg('value'))['value__avg'] or 0
             
             summary = [
                 {"label": "Total Attendance", "value": str(total_attendance), "trend": "", "icon": "UserCheck"},
@@ -114,12 +130,11 @@ class ReportAPIView(APIView):
                 {"label": "Leave Utilization", "value": "N/A", "trend": "", "icon": "Calendar"},
             ]
             
-            emps = Employee.objects.filter(id=emp_id) if emp_id and emp_id != 'all' else Employee.objects.exclude(roleId__roleName__icontains='admin')
             for emp in emps:
-                emp_att = AttendanceEntry.objects.filter(employeeName=emp.fullName).count()
-                emp_tasks = EmployeeTask.objects.filter(employeeId=emp.id, status='Completed').count()
-                emp_kpi = PerformanceMetric.objects.filter(employeeId=emp.id).aggregate(Avg('value'))['value__avg'] or 0
-                emp_leaves = LeaveBalance.objects.filter(employeeId=emp.id).aggregate(Sum('used'))['used__sum'] or 0
+                emp_att = scoped(AttendanceEntry).filter(employee_id=emp.pk).count()
+                emp_tasks = scoped(EmployeeTask).filter(employee_id=emp.pk, status='Completed').count()
+                emp_kpi = scoped(PerformanceMetric).filter(employee_id=emp.pk).aggregate(Avg('value'))['value__avg'] or 0
+                emp_leaves = scoped(LeaveBalance).filter(employee_id=emp.pk).aggregate(Sum('used'))['used__sum'] or 0
                 
                 data.append({
                     "empId": emp.employeeId,
@@ -131,7 +146,9 @@ class ReportAPIView(APIView):
                 })
 
         elif module == 'inventory':
-            qs = Product.objects.all()
+            if not inventory_manager(ctx):
+                raise PermissionDenied("Inventory reporting requires inventory administration permission.")
+            qs = scope_organization(ctx, Product.objects.all())
             total_value = qs.aggregate(Sum('sellingPrice'))['sellingPrice__sum'] or 0
             
             summary = [
@@ -158,35 +175,39 @@ class ReportAPIView(APIView):
                 })
 
         elif module == 'daily-tracking':
-            qs = TrackingEntry.objects.all()
-            if emp_id and emp_id != 'all':
-                try:
-                    emp_name = Employee.objects.get(id=emp_id).fullName
-                    qs = qs.filter(employeeName=emp_name)
-                except Employee.DoesNotExist:
-                    pass
-                
+            qs = scoped(TrackingEntry)
             total_dist = qs.aggregate(Sum('travelDistance'))['travelDistance__sum'] or 0
             total_idle = qs.aggregate(Sum('idleTime'))['idleTime__sum'] or 0
-            total_breaches = GeoFenceAlert.objects.count()
+            total_breaches = scoped(GeoFenceAlert).count()
             
             summary = [
-                {"label": "Total Distance", "value": f"{total_dist:.1f} km", "trend": "", "icon": "Navigation"},
+                {"label": "Total Recorded Distance", "value": f"{total_dist:.1f} km", "trend": "", "icon": "Navigation"},
                 {"label": "Total Idle Time", "value": f"{total_idle:.1f} min", "trend": "", "icon": "Clock"},
                 {"label": "Geo Breaches", "value": str(total_breaches), "trend": "", "icon": "Shield"},
                 {"label": "Route Compliance", "value": "N/A", "trend": "", "icon": "CheckCircle2"},
             ]
             
-            emps = Employee.objects.filter(id=emp_id) if emp_id and emp_id != 'all' else Employee.objects.exclude(roleId__roleName__icontains='admin')
             for emp in emps:
-                t_entries = qs.filter(employeeName=emp.fullName)
+                t_entries = qs.filter(employee_id=emp.pk).order_by("checkInTime", "pk")
                 for t in t_entries:
-                    breaches = GeoFenceAlert.objects.filter(employeeName=t.employeeName).count()
+                    breaches = scoped(GeoFenceAlert).filter(employee_id=emp.pk, organization_id=t.organization_id).count()
+                    quality_status = (
+                        "interrupted"
+                        if is_tracking_location_stale(t)
+                        else t.trackingQualityStatus
+                    )
                     data.append({
+                        "trackingId": str(t.pk),
+                        "attendanceEntryId": str(t.attendanceEntry_id) if t.attendanceEntry_id else None,
+                        "trackingType": t.trackingType,
                         "empId": emp.employeeId,
                         "employee": t.employeeName,
                         "date": t.date.strftime("%Y-%m-%d") if t.date else "",
                         "distance": f"{t.travelDistance} km",
+                        "recordedDistanceMeters": t.recordedDistanceMeters,
+                        "trackingQualityStatus": quality_status,
+                        "acceptedPointCount": t.acceptedPointCount,
+                        "excludedPointCount": t.excludedPointCount,
                         "idleTime": f"{t.idleTime} min",
                         "breaches": breaches,
                         "compliance": f"{t.planVsActual}%"
@@ -203,7 +224,7 @@ class ReportAPIView(APIView):
                     })
 
         elif module == 'alerts':
-            qs = Alert.objects.all()
+            qs = scope_alerts(ctx, Alert.objects.all())
             summary = [
                 {"label": "Active Alerts", "value": str(qs.filter(resolved=False).count()), "trend": "", "icon": "Bell"},
                 {"label": "Resolved Alerts", "value": str(qs.filter(resolved=True).count()), "trend": "", "icon": "CheckCircle2"},
@@ -221,7 +242,9 @@ class ReportAPIView(APIView):
                 })
 
         elif module == 'documents':
-            qs = Document.objects.all()
+            qs = scope_organization(ctx, Document.objects.all())
+            if not ctx.is_global_admin:
+                qs = qs.filter(uploadedBy_id__in=employees.values("pk"))
             summary = [
                 {"label": "Total Documents", "value": str(qs.count()), "trend": "", "icon": "FileText"},
                 {"label": "Active", "value": str(qs.filter(status='Active').count()), "trend": "", "icon": "AlertTriangle"},
@@ -241,7 +264,6 @@ class ReportAPIView(APIView):
         elif module == 'meeting-travel':
             from datetime import datetime
             
-            emps = Employee.objects.filter(id=emp_id) if emp_id and emp_id != 'all' else Employee.objects.exclude(roleId__roleName__icontains='admin')
             
             total_kms_all = 0.0
             total_destinations_all = 0
@@ -254,7 +276,7 @@ class ReportAPIView(APIView):
                     return 0.0
             
             for emp in emps:
-                meetings = Meeting.objects.filter(organizerId=emp.employeeId, status='completed')
+                meetings = scope_employee(ctx, Meeting.objects.all(), 'organizer_employee').filter(organizer_employee=emp, status='completed')
                 if from_date:
                     meetings = meetings.filter(date__gte=from_date)
                 if to_date:

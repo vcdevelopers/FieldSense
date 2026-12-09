@@ -11,6 +11,7 @@ import { GlassModal } from "@/components/ui/GlassModal";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useAuth } from "@/contexts/AuthContext";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useMasterData } from "@/contexts/MasterDataContext";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
@@ -21,8 +22,8 @@ export default function VendorPortalTab() {
   const { hasPermission } = usePermissions();
   const { products, loadInventoryData } = useMasterData();
   const [activeSubTab, setActiveSubTab] = useState("dashboard");
-  const employeeUserId = sessionStorage.getItem("userId");
-  const [actualVendorId, setActualVendorId] = useState("");
+  const { user } = useAuth();
+  const actualVendorId = user?.roleCode === "VENDOR" ? user.id : "";
 
   const [vendorProducts, setVendorProducts] = useState([]);
   const [purchaseOrders, setPurchaseOrders] = useState([]);
@@ -39,27 +40,9 @@ export default function VendorPortalTab() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      // First resolve the real Vendor ID using the Employee userId
-      let resolvedVendorId = actualVendorId;
-      if (!resolvedVendorId) {
-        const vRes = await fetch(`${API}/api/inventory/vendors/?user=${employeeUserId}`);
-        if (vRes.ok) {
-          const vData = await vRes.json();
-          if (vData && vData.length > 0) {
-            resolvedVendorId = vData[0].id;
-            setActualVendorId(resolvedVendorId);
-          }
-        }
-      }
-
-      if (!resolvedVendorId) {
-         setLoading(false);
-         return; // Wait until vendor profile is loaded
-      }
-
       const [vpRes, poRes] = await Promise.all([
-        fetch(`${API}/api/inventory/vendor-products/?vendorId=${resolvedVendorId}`),
-        fetch(`${API}/api/inventory/purchase-orders/?vendorId=${resolvedVendorId}`)
+        fetch(`${API}/api/inventory/vendor-products/?vendorId=${actualVendorId}`),
+        fetch(`${API}/api/inventory/purchase-orders/?vendorId=${actualVendorId}`)
       ]);
       if(vpRes.ok) setVendorProducts(await vpRes.json());
       if(poRes.ok) setPurchaseOrders(await poRes.json());
@@ -71,8 +54,8 @@ export default function VendorPortalTab() {
   };
 
   useEffect(() => {
-    if(employeeUserId) fetchData();
-  }, [actualVendorId, employeeUserId]);
+    if (actualVendorId) fetchData();
+  }, [actualVendorId]);
 
   useEffect(() => {
     if (loadInventoryData) {

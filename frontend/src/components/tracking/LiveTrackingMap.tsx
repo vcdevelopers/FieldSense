@@ -19,6 +19,9 @@ import { SiteVisitReportFormModal, SiteVisitReportData } from '@/components/moda
 import { format } from "date-fns";
 import { useTransparentLogo } from "@/hooks/useTransparentLogo";
 import { Meeting } from "@/data/sharedTypes";
+import api from "@/lib/api";
+import { useGeolocation } from "@/hooks/useGeolocation";
+import { gpsEventPayload, parseGpsPolicy } from "@/lib/attendanceGps";
 
 // Fix for default marker icons in Leaflet with Webpack/Vite
 delete (L.Icon.Default.prototype as any)._getIconUrl;
@@ -176,6 +179,7 @@ function LocationAutocomplete({ value, onChange, placeholder, meetings = [] }: {
 
 export function LiveTrackingMap() {
   const { meetings, setMeetings, attendanceEntries, employees, trackingEntries } = useMasterData();
+  const { acquire: acquireGpsLocation } = useGeolocation();
   const [selectedMeetingId, setSelectedMeetingId] = useState<string>("none");
   const lastDistanceRef = useRef<number | null>(null);
 
@@ -231,6 +235,8 @@ export function LiveTrackingMap() {
     return localStorage.getItem(`tracking_${sessionStorage.getItem('employeeId')}_trip_info`) !== null;
   });
   const [showPreTripModal, setShowPreTripModal] = useState(false);
+  const [isStartingTrip, setIsStartingTrip] = useState(false);
+  const startTripInProgressRef = useRef(false);
   const [showEndTripModal, setShowEndTripModal] = useState(false);
   const [endTripNextAction, setEndTripNextAction] = useState<"endMeter" | "endMeterForStartMeeting">("endMeter");
   const [showAdhocModal, setShowAdhocModal] = useState(false);
@@ -795,6 +801,13 @@ export function LiveTrackingMap() {
     'X-User-Id': sessionStorage.getItem("userId") || "",
     'X-User-Role': (sessionStorage.getItem("userRole") || "").toUpperCase(),
     'X-Organization-Id': sessionStorage.getItem("organizationId") || ""
+  };
+
+  const getTrackingGpsPayload = async (event: "checkIn" | "checkOut") => {
+    const response = await api.get("/api/ops/attendance/gps-policy/");
+    const policy = parseGpsPolicy(response.data);
+    const location = await acquireGpsLocation(policy);
+    return gpsEventPayload(location, event);
   };
 
   const sendAlert = async (message: string, severity: 'high' | 'medium' | 'low') => {
@@ -1390,7 +1403,7 @@ export function LiveTrackingMap() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showPreTripModal, routeSummary, isGeocoding, clientVisits, startLocationInput]);
 
-  const handleConfirmAndStart = async () => {
+  const confirmAndStart = async () => {
     if (!plannedRouteData) return;
     
     if (!vehicleType) {
@@ -1404,6 +1417,44 @@ export function LiveTrackingMap() {
     }
 
     const { destinations, newRoute, totalDist } = plannedRouteData;
+    const startTime = new Date();
+    let checkInGps: ReturnType<typeof gpsEventPayload>;
+    try {
+      checkInGps = await getTrackingGpsPayload("checkIn");
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "A fresh, accurate location is required to start trip tracking."
+      );
+      return;
+    }
+
+    let trackingEntryId: string;
+    try {
+      trackingEntryId = (
+        await api.post<{ id: string }>("/api/ops/tracking-entries/", {
+          employeeId: sessionStorage.getItem('employeeId'),
+          employeeName: empName,
+          role: userRole,
+          currentLocation: startLocationInput,
+          checkInTime: startTime.toISOString(),
+          status: "online",
+          plannedRouteSummary: routeSummary,
+          vehicleType: vehicleType,
+          startMeterReading: startMeterReading,
+          meterPhoto: meterPhoto,
+          purpose: purposeInput,
+          clientVisits: clientVisits.map(v => v.name),
+          ...checkInGps,
+        })
+      ).data.id;
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not start trip tracking."
+      );
+      return;
+    }
     
     setDynamicDestinations(destinations);
     setDetailedRoute(newRoute);
@@ -1422,7 +1473,7 @@ export function LiveTrackingMap() {
       startMeterLocationLat: currentLocationLat,
       startMeterLocationLng: currentLocationLng,
       startMeterLocationName: currentLocationName,
-      timestamp: new Date().toISOString()
+      timestamp: startTime.toISOString()
     };
     localStorage.setItem(`tracking_${sessionStorage.getItem('employeeId')}_trip_info`, JSON.stringify(tripInfo));
     localStorage.setItem(`tracking_${sessionStorage.getItem('employeeId')}_route`, JSON.stringify(newRoute));
@@ -1443,41 +1494,28 @@ export function LiveTrackingMap() {
     setActiveSite(null);
     setActiveMeetingId(null);
     
-    const startTime = new Date();
     setTripStartTime(startTime);
     localStorage.setItem(`tracking_${sessionStorage.getItem('employeeId')}_start_time`, startTime.toISOString());
-    
-    // Create tracking entry in backend
-    try {
-      const res = await fetch(`/api/ops/tracking-entries/`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({
-          employeeId: sessionStorage.getItem('employeeId'),
-          employeeName: empName,
-          role: userRole,
-          currentLocation: startLocationInput,
-          checkInTime: new Date().toISOString(),
-          status: "online",
-          date: new Date().toISOString().split('T')[0],
-          plannedRouteSummary: routeSummary, // Save the pre-calculated summary to the DB for Admin
-          vehicleType: vehicleType,
-          startMeterReading: startMeterReading,
-          meterPhoto: meterPhoto,
-          purpose: purposeInput,
-          clientVisits: clientVisits.map(v => v.name)
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setTrackingEntryId(data.id);
-        localStorage.setItem(`tracking_${sessionStorage.getItem('employeeId')}_entry_id`, data.id);
-      }
-    } catch(e) {
-      console.error("Failed to create tracking entry", e);
-    }
+    setTrackingEntryId(trackingEntryId);
+    localStorage.setItem(`tracking_${sessionStorage.getItem('employeeId')}_entry_id`, trackingEntryId);
     
     toast.success("Route generated successfully! Tracking is active.");
+  };
+
+  const handleConfirmAndStart = async () => {
+    if (startTripInProgressRef.current) return;
+    startTripInProgressRef.current = true;
+    setIsStartingTrip(true);
+    try {
+      await confirmAndStart();
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not start trip tracking."
+      );
+    } finally {
+      startTripInProgressRef.current = false;
+      setIsStartingTrip(false);
+    }
   };
 
   const handleExpenseSubmit = async () => {
@@ -1604,6 +1642,20 @@ export function LiveTrackingMap() {
       alert("Please select or login as an employee first.");
       return;
     }
+
+    let checkOutGps: ReturnType<typeof gpsEventPayload> | undefined;
+    if (trackingEntryId) {
+      try {
+        checkOutGps = await getTrackingGpsPayload("checkOut");
+      } catch (error) {
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "A fresh, accurate location is required to end trip tracking."
+        );
+        return;
+      }
+    }
     
     let finalAmount = parseFloat(reimbursement) || 0;
 
@@ -1651,10 +1703,7 @@ export function LiveTrackingMap() {
     }
     try {
       if (trackingEntryId) {
-        await fetch(`/api/ops/tracking-entries/${trackingEntryId}/`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json', ...authHeaders },
-          body: JSON.stringify({
+        await api.patch(`/api/ops/tracking-entries/${trackingEntryId}/`, {
             currentLocation: clientVisits.length > 0 ? clientVisits[clientVisits.length - 1].name : "Final Destination",
             checkOutTime: new Date().toISOString(),
             travelDistance: parseFloat(distance.toFixed(2)),
@@ -1662,7 +1711,7 @@ export function LiveTrackingMap() {
             reimbursementAmount: finalAmount,
             timeSpentOnSite: timeSpent,
             status: "completed",
-          })
+            ...checkOutGps,
         });
         sendAlert(`${empName} has reached their final destination at ${clientVisits.length > 0 ? clientVisits[clientVisits.length - 1].name : "their final stop"}.`, 'high');
       }
@@ -2312,8 +2361,8 @@ export function LiveTrackingMap() {
           
           <DialogFooter className="border-t-0 pt-0 sm:pt-0">
             {routeSummary ? (
-              <Button className="w-full h-14 text-lg font-bold shadow-lg shadow-blue-500/30 rounded-xl bg-blue-600 hover:bg-blue-700 transition-all hover:-translate-y-0.5" onClick={handleConfirmAndStart}>
-                Start Journey
+              <Button className="w-full h-14 text-lg font-bold shadow-lg shadow-blue-500/30 rounded-xl bg-blue-600 hover:bg-blue-700 transition-all hover:-translate-y-0.5" onClick={handleConfirmAndStart} disabled={isStartingTrip}>
+                {isStartingTrip ? "Starting Journey..." : "Start Journey"}
               </Button>
             ) : (
               <Button variant="outline" className="w-full h-14 rounded-xl" onClick={() => setShowPreTripModal(false)}>

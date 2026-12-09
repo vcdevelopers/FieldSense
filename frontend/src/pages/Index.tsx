@@ -4,6 +4,7 @@ import { TopNavigation } from "@/components/layout/TopNavigation";
 import { BottomNavigation } from "@/components/layout/BottomNavigation";
 import { KPICards } from "@/components/layout/KPICards";
 import { MasterDataProvider } from "@/contexts/MasterDataContext";
+import { useAuth } from "@/contexts/AuthContext";
 // AnimatePresence & motion are already in a separate 'motion' chunk — safe to import eagerly
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -95,14 +96,16 @@ const TabLoader = () => (
 
 
 const Index = () => {
-  const rawRole = sessionStorage.getItem("userRole");
-  const isGlobalAdmin = sessionStorage.getItem("isGlobalAdmin") === "true";
-  const isImpersonating = isGlobalAdmin && sessionStorage.getItem("organizationId") && sessionStorage.getItem("organizationId") !== "null";
+  const { user } = useAuth();
+  const rawRole = user?.roleCode || "";
+  const isGlobalAdmin = !!user?.isGlobalAdmin;
+  const activeOrgId = sessionStorage.getItem("organizationId");
+  const isImpersonating = isGlobalAdmin && activeOrgId && activeOrgId !== "null";
   
-  const userRole = (isGlobalAdmin && !isImpersonating) ? "superadmin" : rawRole?.toLowerCase();
-  const isAdmin = ["admin", "manager", "sr_mgr", "head"].includes((rawRole || "").toLowerCase());
+  const userRole = (isGlobalAdmin && !isImpersonating) ? "superadmin" : rawRole.toLowerCase();
+  const isAdmin = ["admin", "manager", "sr_mgr", "head"].includes(rawRole.toLowerCase());
   
-  let storedDashboard = sessionStorage.getItem("defaultDashboard");
+  let storedDashboard = user?.defaultDashboard || "";
   if (storedDashboard && storedDashboard.startsWith("/")) {
       storedDashboard = storedDashboard.substring(1);
   }

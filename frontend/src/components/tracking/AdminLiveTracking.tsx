@@ -38,10 +38,10 @@ export function AdminLiveTracking({ preSelectedEmployeeId }: { preSelectedEmploy
   
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [isMapModalOpen, setIsMapModalOpen] = useState(false);
-  const [modalEmployeeId, setModalEmployeeId] = useState("");
-const [filterDate, setFilterDate] = useState<string>("");
+  const [selectedTracking, setSelectedTracking] = useState<TrackingEntry | null>(null);
+  const [filterDate, setFilterDate] = useState<string>("");
   const filteredTrackingData = [...trackingEntries]
-    .filter(entry => filterDate ? (entry.checkInTime || "").startsWith(filterDate) : true)
+    .filter(entry => filterDate ? entry.date === filterDate : true)
     .filter(entry => {
       if (!selectedEmployeeId) return true;
       const selectedEmp = employees.find(e => e.employeeId === selectedEmployeeId || e.id === selectedEmployeeId);
@@ -91,6 +91,14 @@ const [filterDate, setFilterDate] = useState<string>("");
       key: "currentLocation",
       header: "Location",
       render: (value, row) => {
+        if (row.trackingType === "attendance_shift" && row.lastLocationStale) {
+          return (
+            <div className="flex items-center gap-2 text-slate-500">
+              <MapPin className="w-4 h-4" />
+              <span className="text-sm">Last known location (stale)</span>
+            </div>
+          );
+        }
         let locString = "Unknown";
         try {
           if (typeof value === 'string' && value.startsWith('{')) {
@@ -113,10 +121,13 @@ const [filterDate, setFilterDate] = useState<string>("");
     {
       key: "checkInTime",
       header: "Last Update",
-      render: (value) => (
+      render: (value, row) => (
         <div className="flex items-center gap-2">
           <Clock className="w-4 h-4 text-blue-500" />
-          <span>{String(value)}</span>
+          <span>
+            {row.lastReliableLocationAcquiredAt || String(value)}
+            {row.trackingType === "attendance_shift" && row.lastLocationStale ? " (stale)" : ""}
+          </span>
         </div>
       ),
     },
@@ -160,7 +171,9 @@ const [filterDate, setFilterDate] = useState<string>("");
     {
       key: "status",
       header: "Status",
-      render: (value) => <StatusBadge status={value as "online" | "offline" | "completed"} pulse={value === "online"} />,
+      render: (value, row) => row.trackingType === "attendance_shift" && row.lastLocationStale
+        ? <Badge variant="secondary">Interrupted</Badge>
+        : <StatusBadge status={value as "online" | "offline" | "completed"} pulse={value === "online"} />,
     },
   ];
 
@@ -254,16 +267,30 @@ const [filterDate, setFilterDate] = useState<string>("");
         if (latest) {
           setDistance(latest.travelDistance || 0);
           setTimeSpent(latest.timeSpentOnSite || 0);
-          setStatus(latest.status === "online" ? "Traveling" : latest.status === "completed" ? "Completed" : "Offline");
+          const staleAttendanceShift =
+            latest.trackingType === "attendance_shift" && latest.lastLocationStale;
+          setStatus(staleAttendanceShift
+            ? "Interrupted"
+            : latest.status === "online" ? "Traveling" : latest.status === "completed" ? "Completed" : "Offline");
           
-          if (latest.routePath && Array.isArray(latest.routePath) && latest.routePath.length > 0) {
+          if (staleAttendanceShift) {
+            setDynamicRoute([]);
+          } else if (latest.trackingType === "attendance_shift" &&
+            Number.isFinite(latest.lastReliableLocationLat) &&
+            Number.isFinite(latest.lastReliableLocationLng)) {
+            setDynamicRoute([{
+              lat: latest.lastReliableLocationLat,
+              lng: latest.lastReliableLocationLng,
+              timestamp: latest.lastReliableLocationAcquiredAt,
+            }]);
+          } else if (latest.routePath && Array.isArray(latest.routePath) && latest.routePath.length > 0) {
             setDynamicRoute(prev => JSON.stringify(prev) === JSON.stringify(latest.routePath) ? prev : latest.routePath);
           } else if (latest.routePath && latest.routePath.length === 0) {
             setDynamicRoute(prev => prev.length === 0 ? prev : []);
           }
 
           const newTripInfo = {
-            startLocation: latest.currentLocation || '',
+            startLocation: staleAttendanceShift ? '' : latest.currentLocation || '',
             clientVisits: latest.clientVisits || [],
             purpose: latest.purpose || '',
             vehicleType: latest.vehicleType || 'Bike'
@@ -466,7 +493,10 @@ const [filterDate, setFilterDate] = useState<string>("");
                           <span className="text-xs font-semibold text-slate-500">Active Now</span>
                         </div>
                         <div className="text-2xl font-bold text-slate-800">
-                          {filteredTrackingData.filter(d => d.status === 'online').length}/{filteredTrackingData.length}
+                          {filteredTrackingData.filter(d =>
+                            d.status === 'online' &&
+                            !(d.trackingType === "attendance_shift" && d.lastLocationStale)
+                          ).length}/{filteredTrackingData.length}
                         </div>
                       </CardContent>
                     </Card>
@@ -529,7 +559,7 @@ const [filterDate, setFilterDate] = useState<string>("");
                     data={filteredTrackingData}
                     columns={liveTrackingColumns}
                     onView={(entry) => {
-                      setModalEmployeeId(entry.employeeId);
+                      setSelectedTracking(entry);
                       setIsDetailModalOpen(true);
                     }}
                     searchPlaceholder="Search employees..."
@@ -684,7 +714,7 @@ const [filterDate, setFilterDate] = useState<string>("");
               ))}
 
               {/* Show specific selected employee's current location */}
-              {selectedEmployeeId && currentLocation && (
+              {selectedEmployeeId && currentLocation && status !== "Interrupted" && (
                 <Marker 
                   position={[currentLocation.lat, currentLocation.lng]} 
                   icon={currentLocationIcon}
@@ -698,7 +728,11 @@ const [filterDate, setFilterDate] = useState<string>("");
 
               {/* Show ALL active employees if no specific employee is selected */}
               {!selectedEmployeeId && filteredTrackingData.map((entry, idx) => {
-                if (!entry.currentLocation || entry.status !== "online") return null;
+                if (
+                  !entry.currentLocation ||
+                  entry.status !== "online" ||
+                  (entry.trackingType === "attendance_shift" && entry.lastLocationStale)
+                ) return null;
                 try {
                   const loc = typeof entry.currentLocation === 'string' 
                     ? JSON.parse(entry.currentLocation) 
@@ -939,10 +973,12 @@ const [filterDate, setFilterDate] = useState<string>("");
         isOpen={isDetailModalOpen}
         onClose={() => {
           setIsDetailModalOpen(false);
-          setModalEmployeeId("");
+          setSelectedTracking(null);
         }}
-        employeeId={modalEmployeeId}
-        date={filterDate || new Date().toISOString().split('T')[0]}
+        employeeId={selectedTracking?.employeeId || ""}
+        date={selectedTracking?.date || filterDate}
+        trackingId={selectedTracking?.id}
+        initialData={selectedTracking}
       />
     </>
   );

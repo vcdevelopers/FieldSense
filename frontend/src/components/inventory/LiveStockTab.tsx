@@ -29,15 +29,12 @@ export function LiveStockTab() {
 
   const getHeaders = () => ({
     'Content-Type': 'application/json',
-    'X-User-Id': sessionStorage.getItem("userId") || "",
-    'X-User-Role': sessionStorage.getItem("userRole") || "",
-    'X-Organization-Id': sessionStorage.getItem("organizationId") || "",
   });
 
   const fetchStockLevels = async () => {
     setIsLoading(true);
     try {
-      const BASE_INV = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api/inventory` : `/api/inventory`;
+      const BASE_INV = "/api/inventory";
       const res = await fetch(`${BASE_INV}/stock-levels/`, { headers: getHeaders() });
       if (res.ok) {
         const data = await res.json();
@@ -76,7 +73,7 @@ export function LiveStockTab() {
     }
     
     const existing = stockLevels.find(s => s.productId === updateForm.productId && s.locationId === updateForm.locationId);
-    const BASE_INV = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api/inventory` : `/api/inventory`;
+    const BASE_INV = "/api/inventory";
     const method = existing ? "PUT" : "POST";
     const url = existing ? `${BASE_INV}/stock-levels/${existing.id}/` : `${BASE_INV}/stock-levels/`;
     

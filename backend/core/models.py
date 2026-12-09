@@ -175,6 +175,7 @@ class Employee(models.Model):
     taskAssignmentAllowed = models.BooleanField(default=True)
     statusId = models.ForeignKey(StatusMaster, on_delete=models.SET_NULL, null=True)
     accountStatus = models.BooleanField(default=True)
+    is_global_admin = models.BooleanField(default=False)
     
     # Expense settings
     VEHICLE_CHOICES = (('Bike', 'Bike'), ('Car', 'Car'), ('None', 'None'))

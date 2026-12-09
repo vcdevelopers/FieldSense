@@ -14,15 +14,23 @@ load_dotenv()
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Quick-start development settings - unsuitable for production
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.environ.get('SECRET_KEY', 'django-insecure-=5oicgb^t+xwk8@r^4)+sk8+484_@wbh-d1d0#%pmfz%^1)#*g')
+_debug_env = os.environ.get('DEBUG', 'True')
+DEBUG = _debug_env.lower() in ('1', 'true', 'yes', 'on')
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get('DEBUG', 'True') == 'True'
+SECRET_KEY = os.environ.get('SECRET_KEY')
+if not SECRET_KEY:
+    if not DEBUG:
+        raise RuntimeError("SECRET_KEY must be configured when DEBUG=False.")
+    SECRET_KEY = 'django-insecure-local-development-only-change-before-production'
 
-# Allowed hosts set to accept all local connections for mobile testing
-ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', '*').split(',')
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.environ.get(
+        'ALLOWED_HOSTS',
+        'localhost,127.0.0.1,[::1]' if DEBUG else '',
+    ).split(',')
+    if host.strip()
+]
 
 # Application definition
 INSTALLED_APPS = [
@@ -57,8 +65,18 @@ MIDDLEWARE = [
 ]
 
 # --- CORS Configuration ---
-# Allow all origins for local development
-CORS_ALLOW_ALL_ORIGINS = True 
+CORS_ALLOW_CREDENTIALS = True
+_cors_origins_env = os.environ.get('CORS_ALLOWED_ORIGINS', '')
+if _cors_origins_env.strip():
+    CORS_ALLOW_ALL_ORIGINS = False
+    CORS_ALLOWED_ORIGINS = [o.strip() for o in _cors_origins_env.split(',') if o.strip()]
+else:
+    CORS_ALLOW_ALL_ORIGINS = DEBUG
+    CORS_ALLOWED_ORIGINS = [
+        'https://fieldsense.vibecopilot.ai',
+        'https://localhost:8080',
+        'https://127.0.0.1:8080',
+    ]
 
 CORS_ALLOW_HEADERS = [
     'accept',
@@ -70,9 +88,7 @@ CORS_ALLOW_HEADERS = [
     'user-agent',
     'x-csrftoken',
     'x-requested-with',
-    'x-user-id',
-    'x-user-role',
-    'x-organization-id',  # Required for tenant isolation / multi-org filtering
+    'x-organization-id',  # Explicit Global Superadmin tenant context only
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -135,10 +151,45 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 # --- Django REST Framework Configuration ---
 # Optional: Set global defaults for your API
 REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': [
+        'core.authentication.EmployeeSessionAuthentication',
+    ],
     'DEFAULT_PERMISSION_CLASSES': [
-        'rest_framework.permissions.AllowAny', # Allows frontend to read data without auth for now
-    ]
+        'core.permissions.IsAuthenticatedPrincipal',
+    ],
 }
+
+# --- Session, Cookie & CSRF Security Configuration ---
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = 'Lax'
+SESSION_COOKIE_AGE = int(os.environ.get('SESSION_COOKIE_AGE', 43200))  # 12 hours
+SESSION_EXPIRE_AT_BROWSER_CLOSE = False
+SESSION_SAVE_EVERY_REQUEST = False
+SESSION_COOKIE_SECURE = os.environ.get('SESSION_COOKIE_SECURE', str(not DEBUG)) == 'True'
+
+CSRF_COOKIE_HTTPONLY = False  # Frontend JS reads csrftoken cookie to send X-CSRFToken header
+CSRF_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_SECURE = os.environ.get('CSRF_COOKIE_SECURE', str(not DEBUG)) == 'True'
+SECURE_SSL_REDIRECT = os.environ.get('SECURE_SSL_REDIRECT', 'False') == 'True'
+SECURE_HSTS_SECONDS = int(os.environ.get('SECURE_HSTS_SECONDS', 0))
+SECURE_HSTS_INCLUDE_SUBDOMAINS = os.environ.get('SECURE_HSTS_INCLUDE_SUBDOMAINS', 'False') == 'True'
+SECURE_HSTS_PRELOAD = os.environ.get('SECURE_HSTS_PRELOAD', 'False') == 'True'
+CSRF_TRUSTED_ORIGINS = [
+    o.strip()
+    for o in os.environ.get(
+        'CSRF_TRUSTED_ORIGINS',
+        'https://fieldsense.vibecopilot.ai,https://localhost:8080,https://127.0.0.1:8080',
+    ).split(',')
+    if o.strip()
+]
+
+# Only trust X-Forwarded-Proto when deployment reverse proxy explicitly strips and sets it
+TRUST_PROXY_SSL_HEADER = os.environ.get('TRUST_PROXY_SSL_HEADER', 'False') == 'True'
+if TRUST_PROXY_SSL_HEADER:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+LOGIN_MAX_ATTEMPTS = int(os.environ.get('LOGIN_MAX_ATTEMPTS', 10))
+LOGIN_THROTTLE_SECONDS = int(os.environ.get('LOGIN_THROTTLE_SECONDS', 300))
 
 # --- Email Configuration ---
 # Production SMTP backend
@@ -146,7 +197,7 @@ EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
 EMAIL_HOST = 'smtp.gmail.com'
 EMAIL_PORT = 587
 EMAIL_USE_TLS = True
-EMAIL_HOST_USER = 'rdnationalit@gmail.com'
-EMAIL_HOST_PASSWORD = 'pjrzvxyzigirpsmf'
-DEFAULT_FROM_EMAIL = 'rdnationalit@gmail.com'
+EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
+DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', EMAIL_HOST_USER)
 DATA_UPLOAD_MAX_MEMORY_SIZE = 104857600

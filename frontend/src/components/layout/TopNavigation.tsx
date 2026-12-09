@@ -1,5 +1,7 @@
+import { selectGlobalOrganization } from "@/lib/authClient";
 import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "@/contexts/AuthContext";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Settings,
@@ -271,8 +273,13 @@ export function TopNavigation({
         if (!tabs.find(t => t.id === dTab.id)) tabs.push(dTab);
     });
   }
-  const handleLogout = () => {
-    sessionStorage.clear();
+  const { logout } = useAuth();
+  const handleLogout = async () => {
+    const res = await logout();
+    if (!res.ok) {
+      toast.error(res.error || "Logout failed. Please try again.");
+      return;
+    }
     window.location.href = "/login";
   };
 
@@ -526,9 +533,7 @@ export function TopNavigation({
                 size="sm" 
                 className="border-primary text-primary hover:bg-primary hover:text-primary-foreground gap-2"
                 onClick={() => {
-                  sessionStorage.setItem("organizationId", "null");
-                  toast.success("Returned to Global View");
-                  setTimeout(() => window.location.reload(), 1000);
+                  if (selectGlobalOrganization(null)) window.location.reload();
                 }}
                 title="Exit Tenant View"
               >
