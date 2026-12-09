@@ -22,9 +22,7 @@ export function SuperAdminSitesTab() {
   
   const isGlobalAdmin = sessionStorage.getItem("isGlobalAdmin") === "true";
   const currentOrgId = sessionStorage.getItem("organizationId");
-  const isImpersonating = isGlobalAdmin && currentOrgId && currentOrgId !== "null";
-  // If not superadmin, scope to current org
-  const isSuperAdmin = isGlobalAdmin && !isImpersonating;
+  const isSuperAdmin = isGlobalAdmin;
   const filteredOrgId = sessionStorage.getItem("viewOrganizationIdForSites");
 
   // Form State

@@ -16,10 +16,8 @@ export function BottomNavigation({ activeTab, onTabChange }: BottomNavigationPro
   // Filter tabs exactly like TopNavigation
   const rawRole = sessionStorage.getItem("userRole") || "employee";
   const isGlobalAdmin = sessionStorage.getItem("isGlobalAdmin") === "true";
-  const currentOrgId = sessionStorage.getItem("organizationId");
-  const isImpersonating = isGlobalAdmin && currentOrgId && currentOrgId !== "null";
   
-  const userRole = (isGlobalAdmin && !isImpersonating) ? "superadmin"
+  const userRole = isGlobalAdmin ? "superadmin"
                  : ["ADMIN", "admin"].includes(rawRole) ? "admin" 
                  : ["WH_MGR"].includes(rawRole) ? "WH_MGR" 
                  : ["MANAGER", "manager", "SR_MGR", "HEAD"].includes(rawRole) ? "manager" 
@@ -38,7 +36,7 @@ export function BottomNavigation({ activeTab, onTabChange }: BottomNavigationPro
 
   let tabs = allTabs.filter(tab => {
     // Superadmin sees Organizations
-    if (tab.roles.includes("superadmin") && (isGlobalAdmin && !isImpersonating)) return true;
+    if (tab.roles.includes("superadmin") && isGlobalAdmin) return true;
     if (tab.roles.includes("superadmin")) return false;
     
     // Check RBAC database permission
@@ -75,7 +73,7 @@ export function BottomNavigation({ activeTab, onTabChange }: BottomNavigationPro
     if (effectiveModuleLabel === "Meeting Scheduler") moduleId = "meetings";
     if (effectiveModuleLabel === "Documents") moduleId = "documents";
     const isProductCatalogAllowed = effectiveModuleLabel === "Product Catalog" && (modulesEnabled.includes("product_catalog") || modulesEnabled.includes("Inventory Management") || modulesEnabled.includes("inventory_management"));
-    const moduleActive = (isGlobalAdmin && !isImpersonating) || modulesEnabled.includes("All") || modulesEnabled.includes(effectiveModuleLabel) || modulesEnabled.includes(moduleId) || isProductCatalogAllowed || alwaysActiveTabs.includes(tab.id);
+    const moduleActive = isGlobalAdmin || modulesEnabled.includes("All") || modulesEnabled.includes(effectiveModuleLabel) || modulesEnabled.includes(moduleId) || isProductCatalogAllowed || alwaysActiveTabs.includes(tab.id);
     
     // Fully Dynamic: If the admin explicitly granted view permission for this role, it MUST be visible.
     if (rolePerm?.view) {
@@ -115,7 +113,7 @@ export function BottomNavigation({ activeTab, onTabChange }: BottomNavigationPro
     if (tab.label === "Documents") moduleId = "documents";
 
     const isProductCatalogAllowed = tab.label === "Product Catalog" && (modulesEnabled.includes("product_catalog") || modulesEnabled.includes("Inventory Management") || modulesEnabled.includes("inventory_management"));
-    const moduleActive = (isGlobalAdmin && !isImpersonating) || modulesEnabled.includes("All") || modulesEnabled.includes(tab.label) || modulesEnabled.includes(moduleId) || isProductCatalogAllowed || ["master-setup", "profile", "approvals"].includes(tab.id);
+    const moduleActive = isGlobalAdmin || modulesEnabled.includes("All") || modulesEnabled.includes(tab.label) || modulesEnabled.includes(moduleId) || isProductCatalogAllowed || ["master-setup", "profile", "approvals"].includes(tab.id);
     return rolePerm?.view && moduleActive;
   });
 
@@ -162,7 +160,7 @@ export function BottomNavigation({ activeTab, onTabChange }: BottomNavigationPro
         // Show if modulesEnabled includes the module OR if explicitly granted via role permissions
         const hasModuleAccess = modulesEnabled.includes("All") || modulesEnabled.includes(moduleName) || modulesEnabled.includes(moduleId);
         const hasPermAccess = rolePermissions.some(p => matchingRoleIds.includes(p.roleId) && p.module === moduleName && p.view);
-        return (isGlobalAdmin && !isImpersonating) || hasModuleAccess || hasPermAccess;
+        return isGlobalAdmin || hasModuleAccess || hasPermAccess;
     });
     dynamicallyEnabledTabs.forEach(dTab => {
         if (!tabs.find(t => t.id === dTab.id)) tabs.push(dTab);
@@ -183,7 +181,7 @@ export function BottomNavigation({ activeTab, onTabChange }: BottomNavigationPro
         if (tab.label === "Team Management") moduleName = "Team Tracking";
         if (tab.label === "Territory Management") moduleName = "Master Setup";
         if (tab.label === "Distributor Monitoring") moduleName = "Sales Executive";
-        return (isGlobalAdmin && !isImpersonating) || modulesEnabled.includes("All") || modulesEnabled.includes(moduleName);
+        return isGlobalAdmin || modulesEnabled.includes("All") || modulesEnabled.includes(moduleName);
     });
     dynamicallyEnabledTabs.forEach(dTab => {
         if (!tabs.find(t => t.id === dTab.id)) tabs.push(dTab);

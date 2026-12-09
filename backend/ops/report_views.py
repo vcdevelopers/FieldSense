@@ -5,6 +5,7 @@ from django.db.models import Avg, Count, Min, Sum
 import math
 from core.authentication import EmployeeSessionAuthentication
 from core.authorization import get_authorized_employee_queryset, resolve_auth_context
+from core.feature_availability import feature_temporarily_unavailable
 from core.permissions import IsAuthenticatedPrincipal, IsEmployeePrincipal
 from .ownership import scope_alerts, scope_employee, scope_organization
 from .tracking_quality import is_tracking_location_stale
@@ -34,9 +35,17 @@ class ReportAPIView(APIView):
     authentication_classes = [EmployeeSessionAuthentication]
     permission_classes = [IsAuthenticatedPrincipal, IsEmployeePrincipal]
 
+    def dispatch(self, request, *args, **kwargs):
+        if request.method == "GET":
+            module = request.GET.get("module", "sales-executive")
+            if module in ("sales-executive", "inventory"):
+                feature = "CRM" if module == "sales-executive" else "Inventory"
+                return feature_temporarily_unavailable(request, feature)
+        return super().dispatch(request, *args, **kwargs)
+
     def get(self, request):
-        ctx = resolve_auth_context(request)
         module = request.query_params.get('module', 'sales-executive')
+        ctx = resolve_auth_context(request)
         from_date = request.query_params.get('from')
         to_date = request.query_params.get('to')
         emp_id = request.query_params.get('employee')

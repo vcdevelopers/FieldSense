@@ -1,19 +1,7 @@
-from django.urls import path, include
-from rest_framework.routers import DefaultRouter
-from .views import (
-    DistributorViewSet, TerritoryViewSet, SalesExecutiveViewSet,
-    SalesTargetViewSet, DistributorLinkViewSet, LeadViewSet, CustomerViewSet
-)
+from django.urls import re_path
 
-router = DefaultRouter()
-router.register(r'distributors', DistributorViewSet)
-router.register(r'territories', TerritoryViewSet)
-router.register(r'sales-executives', SalesExecutiveViewSet)
-router.register(r'sales-targets', SalesTargetViewSet)
-router.register(r'distributor-links', DistributorLinkViewSet)
-router.register(r'leads', LeadViewSet)
-router.register(r'customers', CustomerViewSet)
+from core.feature_availability import feature_temporarily_unavailable
 
 urlpatterns = [
-    path('', include(router.urls)),
+    re_path(r"^.*$", feature_temporarily_unavailable, {"feature": "CRM"}),
 ]

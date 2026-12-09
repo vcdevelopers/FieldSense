@@ -7,6 +7,7 @@ import {
   Store, BadgeCheck, Pen, Upload, Eye, EyeOff, Download, File, Navigation
 } from "lucide-react";
 import { SignaturePad } from "@/components/ui/SignaturePad";
+import { FeatureUnavailable } from "@/components/shared/FeatureUnavailable";
 import { DataTable, Column } from "@/components/ui/DataTable";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { GlassModal } from "@/components/ui/GlassModal";
@@ -208,8 +209,6 @@ export function MasterSetupTab({ defaultMaster = "employees", isTeamManagementVi
     } catch (e) { }
 
     const isGlobalAdmin = sessionStorage.getItem("isGlobalAdmin") === "true";
-    const orgId = sessionStorage.getItem("organizationId");
-    const isImpersonating = isGlobalAdmin && orgId && orgId !== "null";
 
     let filtered = masterTabs;
 
@@ -217,7 +216,7 @@ export function MasterSetupTab({ defaultMaster = "employees", isTeamManagementVi
       filtered = filtered.filter(m => ["employees", "reporting-manager"].includes(m.id));
     }
 
-    if (!isGlobalAdmin || isImpersonating) {
+    if (!isGlobalAdmin) {
       if (!modulesEnabled.includes("All")) {
         const tabIdToModuleId: Record<string, string> = {
           "employees": "employees",
@@ -276,9 +275,6 @@ export function MasterSetupTab({ defaultMaster = "employees", isTeamManagementVi
     try {
       modulesEnabled = JSON.parse(sessionStorage.getItem("modulesEnabled") || "[]");
     } catch (e) { }
-
-    const orgId = sessionStorage.getItem("organizationId");
-    const isImpersonating = isGlobalAdmin && orgId && orgId !== "null";
 
     const allDropdownModules = [
       "Organizations", "Master Setup", "Sales Executive", "Employee Portal",
@@ -2268,33 +2264,7 @@ export function MasterSetupTab({ defaultMaster = "employees", isTeamManagementVi
 
         {/* DISTRIBUTORS */}
         {activeMaster === "distributors" && (
-          <>
-            {/* Section Header */}
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-2xl font-display font-bold">Distributor Master</h2>
-                <p className="text-muted-foreground">
-                  Manage distributors, their licenses, infrastructure, and retailer network
-                </p>
-              </div>
-              {canCreate && (
-                <Button onClick={handleDistributorCreate} className="gap-2">
-                  <Plus className="w-4 h-4" />
-                  Add Distributor
-                </Button>
-              )}
-            </div>
-
-            <DataTable
-              data={distributors}
-              columns={distributorColumns}
-              onView={handleDistributorView}
-              onEdit={canEdit ? handleDistributorEdit : undefined}
-              onDelete={canDelete ? handleDistributorDelete : undefined}
-              showExport={canExport}
-              searchPlaceholder="Search distributors..."
-            />
-          </>
+          <FeatureUnavailable feature="Distributor management" />
         )}
 
         {/* SITES */}

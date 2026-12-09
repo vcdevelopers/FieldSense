@@ -327,6 +327,18 @@ class Phase3AttendanceLifecycleTests(APITestCase):
         self.assertTrue(serialized["lastLocationStale"])
         self.assertEqual(serialized["trackingQualityStatus"], "interrupted")
 
+    def test_attendance_shift_serializes_latest_reliable_location(self):
+        created, _ = self._check_in()
+        self.assertEqual(created.status_code, 201, created.data)
+        tracking = TrackingEntry.objects.get(pk=created.data["tracking"]["id"])
+        tracking.lastReliableLocationLat = 13.1234567
+        tracking.lastReliableLocationLng = 78.7654321
+        tracking.save(update_fields=("lastReliableLocationLat", "lastReliableLocationLng"))
+
+        serialized = TrackingEntrySerializer(tracking).data
+
+        self.assertEqual(serialized["currentLocation"], "13.123457, 78.765432")
+
     def test_generic_attendance_writes_are_blocked_and_foreign_shift_is_hidden(self):
         created, _ = self._check_in()
         self.assertEqual(created.status_code, 201, created.data)
