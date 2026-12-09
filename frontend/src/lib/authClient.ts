@@ -87,52 +87,16 @@ export function setTenantApiHeaders(pathname: string, headers: Headers): boolean
   return true;
 }
 
-const GLOBAL_ORGANIZATION_MODULES = "fieldsense_global_organization_modules";
-
-export function selectGlobalOrganization(organizationId: string | null, modules: string[] = []): boolean {
-  if (!currentVerifiedProfile?.isGlobalAdmin || typeof sessionStorage === "undefined") return false;
-  sessionStorage.setItem("organizationId", organizationId || "null");
-  if (organizationId) {
-    sessionStorage.setItem(GLOBAL_ORGANIZATION_MODULES, JSON.stringify({
-      userId: currentVerifiedProfile.id, organizationId, modules,
-    }));
-  } else {
-    sessionStorage.removeItem(GLOBAL_ORGANIZATION_MODULES);
-  }
-  return true;
-}
-
-function selectedOrganizationModules(profile: VerifiedUserProfile, organizationId: string): string[] {
-  if (profile.isGlobalAdmin && organizationId !== "null") {
-    try {
-      const selection = JSON.parse(sessionStorage.getItem(GLOBAL_ORGANIZATION_MODULES) || "null");
-      if (selection?.userId === profile.id && selection.organizationId === organizationId && Array.isArray(selection.modules)) {
-        return selection.modules.filter((module: unknown) => typeof module === "string");
-      }
-    } catch {
-      sessionStorage.removeItem(GLOBAL_ORGANIZATION_MODULES);
-    }
-  }
-  return profile.modulesEnabled || [];
-}
-
 export function syncUiProfileToSessionStorage(profile: VerifiedUserProfile): void {
   if (typeof sessionStorage === "undefined") return;
-  const existingOrgId = sessionStorage.getItem("organizationId");
-  const orgIdToStore =
-    profile.isGlobalAdmin &&
-    existingOrgId &&
-    existingOrgId !== "null" &&
-    existingOrgId !== "undefined"
-      ? existingOrgId
-      : profile.organizationId || "null";
+  const orgIdToStore = profile.organizationId || "null";
   sessionStorage.setItem("userRole", profile.roleCode || "");
   sessionStorage.setItem("userName", profile.fullName || "User");
   sessionStorage.setItem("employeeId", profile.employeeId || profile.id || "");
   sessionStorage.setItem("userId", profile.id || "");
   sessionStorage.setItem("organizationId", orgIdToStore);
   sessionStorage.setItem("isGlobalAdmin", profile.isGlobalAdmin ? "true" : "false");
-  sessionStorage.setItem("modulesEnabled", JSON.stringify(selectedOrganizationModules(profile, orgIdToStore)));
+  sessionStorage.setItem("modulesEnabled", JSON.stringify(profile.modulesEnabled || []));
   sessionStorage.setItem("permissions", JSON.stringify(profile.permissions || {}));
   sessionStorage.setItem("trackingEnabled", profile.trackingEnabled ? "true" : "false");
   sessionStorage.setItem("defaultDashboard", profile.defaultDashboard || "");
@@ -146,7 +110,6 @@ export function clearAuthSessionStorage(): void {
     "employeeId",
     "userId",
     "organizationId",
-    GLOBAL_ORGANIZATION_MODULES,
     "isGlobalAdmin",
     "modulesEnabled",
     "permissions",

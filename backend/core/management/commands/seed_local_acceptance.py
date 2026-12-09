@@ -85,13 +85,36 @@ def fixture_plan():
 def missing_fixtures():
     missing = []
     for model, natural_key, fields in fixture_plan():
-        matches = list(model.objects.using("default").filter(
-            Q(pk=fields["id"]) | natural_key,
-        ).values(*fields)[:2])
+        matches = list(
+            model.objects.using("default")
+            .filter(Q(pk=fields["id"]) | natural_key)
+            .values(*fields)[:2]
+        )
         if not matches:
             missing.append((model, fields))
         elif matches != [fields]:
-            raise CommandError(f"Conflicting {model.__name__} in the reserved acceptance fixture set.")
+            if model is Organization and len(matches) == 1:
+                actual = matches[0]
+                actual_without_modules = {
+                    key: value
+                    for key, value in actual.items()
+                    if key != "modulesEnabled"
+                }
+                expected_without_modules = {
+                    key: value
+                    for key, value in fields.items()
+                    if key != "modulesEnabled"
+                }
+                actual_modules = set(actual.get("modulesEnabled") or [])
+                expected_modules = set(fields["modulesEnabled"])
+                if (
+                    actual_without_modules == expected_without_modules
+                    and expected_modules.issubset(actual_modules)
+                ):
+                    continue
+            raise CommandError(
+                f"Conflicting {model.__name__} in the reserved acceptance fixture set."
+            )
     return missing
 
 

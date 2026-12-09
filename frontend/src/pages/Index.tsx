@@ -5,6 +5,7 @@ import { BottomNavigation } from "@/components/layout/BottomNavigation";
 import { KPICards } from "@/components/layout/KPICards";
 import { MasterDataProvider } from "@/contexts/MasterDataContext";
 import { useAuth } from "@/contexts/AuthContext";
+import { FeatureUnavailable } from "@/components/shared/FeatureUnavailable";
 // AnimatePresence & motion are already in a separate 'motion' chunk — safe to import eagerly
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -23,20 +24,15 @@ import { motion, AnimatePresence } from "framer-motion";
 // Admin tabs
 const AdminDashboard = lazy(() =>
   import("@/components/admin/AdminDashboard").then(m => ({ default: m.AdminDashboard })));
-const AdminOrdersTab = lazy(() =>
-  import("@/components/admin/AdminOrdersTab").then(m => ({ default: m.AdminOrdersTab })));
 
 // Employee tabs
 const EmployeeDashboard = lazy(() =>
   import("@/components/employee/EmployeeDashboard").then(m => ({ default: m.EmployeeDashboard })));
-const EmployeeProductBooking = lazy(() =>
-  import("@/components/employee/EmployeeProductBooking").then(m => ({ default: m.EmployeeProductBooking })));
 
 // Regional Manager tabs
 const RMDashboard = lazy(() => import("@/components/regional-manager/RMDashboard"));
 const RMTeamManagement = lazy(() => import("@/components/regional-manager/RMTeamManagement"));
 const RMTerritory = lazy(() => import("@/components/regional-manager/RMTerritory"));
-const RMDistributors = lazy(() => import("@/components/regional-manager/RMDistributors"));
 
 // Tracking tabs (heavy — Leaflet maps, realtime data)
 const AdminLiveTracking = lazy(() =>
@@ -65,19 +61,14 @@ const DocumentsTab = lazy(() =>
   import("@/components/tabs/DocumentsTab").then(m => ({ default: m.DocumentsTab })));
 const ProjectsTab = lazy(() =>
   import("@/components/tabs/ProjectsTab").then(m => ({ default: m.ProjectsTab })));
-const VendorPortalTab = lazy(() => import("@/components/tabs/VendorPortalTab"));
-
 // PERFORMANCE: Heavy tabs — lazy-loaded, only downloaded when first navigated to.
-// MasterSetupTab=226KB, InventoryManagementTab=~38KB, MeetingsTab=94KB, etc.
+// MasterSetupTab=226KB, MeetingsTab=94KB, etc.
 const MasterSetupTab = lazy(() =>
   import("@/components/tabs/MasterSetupTab").then(m => ({ default: m.MasterSetupTab })));
-const InventoryManagementTab = lazy(() => import("@/components/tabs/InventoryManagementTab"));
 const DailyTrackingTab = lazy(() =>
   import("@/components/tabs/DailyTrackingTab").then(m => ({ default: m.DailyTrackingTab })));
 const MeetingsTab = lazy(() =>
   import("@/components/tabs/MeetingsTab").then(m => ({ default: m.MeetingsTab })));
-const SalesExecutiveTab = lazy(() =>
-  import("@/components/tabs/SalesExecutiveTab").then(m => ({ default: m.SalesExecutiveTab })));
 const OrganizationsTab = lazy(() =>
   import("@/components/tabs/OrganizationsTab").then(m => ({ default: m.OrganizationsTab })));
 const ReportsTab = lazy(() =>
@@ -99,10 +90,7 @@ const Index = () => {
   const { user } = useAuth();
   const rawRole = user?.roleCode || "";
   const isGlobalAdmin = !!user?.isGlobalAdmin;
-  const activeOrgId = sessionStorage.getItem("organizationId");
-  const isImpersonating = isGlobalAdmin && activeOrgId && activeOrgId !== "null";
-  
-  const userRole = (isGlobalAdmin && !isImpersonating) ? "superadmin" : rawRole.toLowerCase();
+  const userRole = isGlobalAdmin ? "superadmin" : rawRole.toLowerCase();
   const isAdmin = ["admin", "manager", "sr_mgr", "head"].includes(rawRole.toLowerCase());
   
   let storedDashboard = user?.defaultDashboard || "";
@@ -172,20 +160,14 @@ const Index = () => {
       case "rm-territory":
         return <RMTerritory />;
       case "rm-distributors":
-        return <RMDistributors />;
+        return <FeatureUnavailable feature="CRM" />;
       case "team-management":
         return <MasterSetupTab isTeamManagementView={true} defaultMaster="employees" />;
       case "sales-executive":
       case "territory-management":
       case "distributor-monitoring":
       case "sales-monitoring":
-        const subTabMap: Record<string, string> = {
-          "territory-management": "territory-setup",
-          "distributor-monitoring": "distributor-linkage",
-          "sales-monitoring": "targets-performance",
-        };
-        const initialSubTab = subTabMap[activeTab];
-        return <SalesExecutiveTab defaultSubTab={initialSubTab} key={activeTab} />;
+        return <FeatureUnavailable feature="CRM" />;
       // FIX: Matches the ID in TopNavigation
       case "admin-dashboard":
         return <AdminDashboard />;
@@ -196,13 +178,13 @@ const Index = () => {
       case "employee-dashboard":
         return <EmployeeDashboard />;
       case "product-booking":
-        return <EmployeeProductBooking />;
+        return <FeatureUnavailable feature="Product catalog" />;
       case "admin-orders":
-        return <AdminOrdersTab />;
+        return <FeatureUnavailable feature="Inventory orders" />;
       case "inventory-management":
-        return <InventoryManagementTab />;
+        return <FeatureUnavailable feature="Inventory" />;
       case "vendor-portal":
-        return <VendorPortalTab />;
+        return <FeatureUnavailable feature="Vendor inventory" />;
       case "my-daily-tracking":
         return <DailyTrackingTab viewMode="self" />;
       case "team-daily-tracking":

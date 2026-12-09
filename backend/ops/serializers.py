@@ -77,6 +77,19 @@ class TrackingEntrySerializer(GPSMetadataSerializer):
             return "interrupted"
         return obj.trackingQualityStatus
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if (
+            instance.trackingType == "attendance_shift"
+            and instance.lastReliableLocationLat is not None
+            and instance.lastReliableLocationLng is not None
+        ):
+            data["currentLocation"] = (
+                f"{instance.lastReliableLocationLat:.6f}, "
+                f"{instance.lastReliableLocationLng:.6f}"
+            )
+        return data
+
     def create(self, validated_data):
         for field in GPS_COORDINATE_FIELDS:
             validated_data.pop(field, None)

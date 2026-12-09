@@ -1,6 +1,4 @@
 import { useState, useEffect } from "react";
-import { OrganizationModulesField } from "./OrganizationModulesField";
-import { selectGlobalOrganization } from "@/lib/authClient";
 import { Building2, Plus, Shield, CheckCircle2, XCircle, Settings, Trash2, UserPlus, Eye, MapPin, LayoutGrid, List } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -306,18 +304,6 @@ export function OrganizationsTab() {
   };
 
 
-  const handleImpersonate = (org: Organization) => {
-    if (selectGlobalOrganization(org.id, org.modulesEnabled || [])) {
-      window.location.assign("/");
-    }
-  };
-
-  const clearImpersonation = () => {
-    if (selectGlobalOrganization(null)) window.location.reload();
-  };
-
-  const currentOrgId = sessionStorage.getItem("organizationId");
-
   if (isSitesModalOpen && selectedOrgIdForSites) {
     const org = organizations.find(o => o.id === selectedOrgIdForSites);
     return (
@@ -540,11 +526,6 @@ export function OrganizationsTab() {
               <List className="w-4 h-4" />
             </Button>
           </div>
-          {currentOrgId && currentOrgId !== "null" && (
-            <Button variant="outline" className="border-primary text-primary" onClick={clearImpersonation}>
-              Exit Organization View
-            </Button>
-          )}
           <Dialog open={isNewModalOpen} onOpenChange={setIsNewModalOpen}>
           <DialogTrigger asChild>
             <Button className="bg-gradient-to-r from-blue-600 to-indigo-600">
@@ -767,11 +748,6 @@ export function OrganizationsTab() {
                   </div>
                 </div>
               </div>
-              <OrganizationModulesField
-                options={AVAILABLE_MODULES}
-                enabled={editOrgForm.modulesEnabled}
-                onChange={modulesEnabled => setEditOrgForm(previous => ({ ...previous, modulesEnabled }))}
-              />
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setIsEditModalOpen(false)}>Cancel</Button>
@@ -935,11 +911,6 @@ export function OrganizationsTab() {
                           <Eye className="w-3.5 h-3.5 mr-1.5" />
                           View
                         </Button>
-                        {!org.is_deleted && (
-                          <Button variant="outline" size="sm" onClick={() => handleImpersonate(org)}>
-                            Enter Tenant View
-                          </Button>
-                        )}
                       </div>
                       
                       <div className="flex gap-1">
@@ -1062,11 +1033,6 @@ export function OrganizationsTab() {
                           <Button variant="ghost" size="sm" className="text-blue-600 hover:text-blue-800" onClick={() => { sessionStorage.setItem("viewOrganizationId", org.id); window.dispatchEvent(new CustomEvent("changeTab", { detail: "organization-details" })); }}>
                             View
                           </Button>
-                          {!org.is_deleted && (
-                            <Button variant="outline" size="sm" onClick={() => handleImpersonate(org)}>
-                              Enter Tenant View
-                            </Button>
-                          )}
                           <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground" onClick={() => { sessionStorage.setItem("viewOrganizationIdForSites", org.id); window.dispatchEvent(new CustomEvent("changeTab", { detail: "superadmin-sites" })); }} title="Sites"><MapPin className="w-4 h-4" /></Button>
                           <Button variant="ghost" size="icon" className="h-8 w-8 text-blue-500 hover:text-blue-600 hover:bg-blue-500/10" onClick={() => { setEditingOrg(org); setEditOrgForm({ name: org.name, domain: org.domain || "", companyName: org.companyName || "", entityName: org.entityName || "", site: org.site || "", country: org.country || "", region: org.region || "", state: org.state || "", city: org.city || "", zone: org.zone || "", whiteLabel: org.whiteLabel || false, subDomain: org.subDomain || "", solutionType: org.solutionType || "", solutionFor: org.solutionFor || "", billingTerm: org.billingTerm || "", modulesEnabled: org.modulesEnabled || [] }); setIsEditModalOpen(true); }} title="Edit"><Settings className="w-4 h-4" /></Button>
                         </div>

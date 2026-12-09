@@ -71,11 +71,10 @@ export function SuperAdminModulesTab() {
 
   const isGlobalAdmin = sessionStorage.getItem("isGlobalAdmin") === "true";
   const currentOrgId = sessionStorage.getItem("organizationId");
-  const isImpersonating = isGlobalAdmin && currentOrgId && currentOrgId !== "null";
-  const isSuperAdmin = isGlobalAdmin && !isImpersonating;
+  const isSuperAdmin = isGlobalAdmin;
 
   const [organizations, setOrganizations] = useState<any[]>([]);
-  const [selectedOrgId, setSelectedOrgId] = useState<string>(isSuperAdmin ? "" : (currentOrgId || ""));
+  const [selectedOrgId, setSelectedOrgId] = useState<string>(isGlobalAdmin ? "" : (currentOrgId || ""));
   const [selectedSiteId, setSelectedSiteId] = useState<string>("");
   const [selectedModules, setSelectedModules] = useState<string[]>([]);
   const [isSaving, setIsSaving] = useState(false);

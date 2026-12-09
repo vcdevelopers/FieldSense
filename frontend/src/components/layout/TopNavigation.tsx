@@ -1,4 +1,3 @@
-import { selectGlobalOrganization } from "@/lib/authClient";
 import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
@@ -100,10 +99,8 @@ export function TopNavigation({
   
   // Normalize the backend roleCode to match our frontend tab permissions
   const isGlobalAdmin = sessionStorage.getItem("isGlobalAdmin") === "true";
-  const currentOrgId = sessionStorage.getItem("organizationId");
-  const isImpersonating = isGlobalAdmin && currentOrgId && currentOrgId !== "null";
   
-  const userRole = (isGlobalAdmin && !isImpersonating) ? "superadmin"
+  const userRole = isGlobalAdmin ? "superadmin"
                  : ["ADMIN", "admin"].includes(rawRole) ? "admin" 
                  : ["WH_MGR"].includes(rawRole) ? "WH_MGR" 
                  : ["VENDOR", "vendor"].includes(rawRole) ? "vendor"
@@ -122,7 +119,7 @@ export function TopNavigation({
 
   let tabs = allTabs.filter(tab => {
     // Superadmin sees Organizations
-    if (tab.roles.includes("superadmin") && (isGlobalAdmin && !isImpersonating)) return true;
+    if (tab.roles.includes("superadmin") && isGlobalAdmin) return true;
     if (tab.roles.includes("superadmin")) return false;
     
     // Check RBAC database permission
@@ -159,7 +156,7 @@ export function TopNavigation({
     if (effectiveModuleLabel === "Meeting Scheduler") moduleId = "meetings";
     if (effectiveModuleLabel === "Documents") moduleId = "documents";
     const isProductCatalogAllowed = effectiveModuleLabel === "Product Catalog" && (modulesEnabled.includes("product_catalog") || modulesEnabled.includes("Inventory Management") || modulesEnabled.includes("inventory_management"));
-    const moduleActive = (isGlobalAdmin && !isImpersonating) || modulesEnabled.includes("All") || modulesEnabled.includes(effectiveModuleLabel) || modulesEnabled.includes(moduleId) || isProductCatalogAllowed || alwaysActiveTabs.includes(tab.id);
+    const moduleActive = isGlobalAdmin || modulesEnabled.includes("All") || modulesEnabled.includes(effectiveModuleLabel) || modulesEnabled.includes(moduleId) || isProductCatalogAllowed || alwaysActiveTabs.includes(tab.id);
     
     // Fully Dynamic: If the admin explicitly granted view permission for this role, it MUST be visible.
     if (rolePerm?.view) {
@@ -199,7 +196,7 @@ export function TopNavigation({
     if (tab.label === "Documents") moduleId = "documents";
 
     const isProductCatalogAllowed = tab.label === "Product Catalog" && (modulesEnabled.includes("product_catalog") || modulesEnabled.includes("Inventory Management") || modulesEnabled.includes("inventory_management"));
-    const moduleActive = (isGlobalAdmin && !isImpersonating) || modulesEnabled.includes("All") || modulesEnabled.includes(tab.label) || modulesEnabled.includes(moduleId) || isProductCatalogAllowed || ["master-setup", "profile", "approvals"].includes(tab.id);
+    const moduleActive = isGlobalAdmin || modulesEnabled.includes("All") || modulesEnabled.includes(tab.label) || modulesEnabled.includes(moduleId) || isProductCatalogAllowed || ["master-setup", "profile", "approvals"].includes(tab.id);
     return rolePerm?.view && moduleActive;
   });
 
@@ -246,7 +243,7 @@ export function TopNavigation({
         // Show if modulesEnabled includes the module OR if explicitly granted via role permissions
         const hasModuleAccess = modulesEnabled.includes("All") || modulesEnabled.includes(moduleName) || modulesEnabled.includes(moduleId);
         const hasPermAccess = rolePermissions.some(p => matchingRoleIds.includes(p.roleId) && p.module === moduleName && p.view);
-        return (isGlobalAdmin && !isImpersonating) || hasModuleAccess || hasPermAccess;
+        return isGlobalAdmin || hasModuleAccess || hasPermAccess;
     });
     dynamicallyEnabledTabs.forEach(dTab => {
         if (!tabs.find(t => t.id === dTab.id)) tabs.push(dTab);
@@ -267,7 +264,7 @@ export function TopNavigation({
         if (tab.label === "Team Management") moduleName = "Team Tracking";
         if (tab.label === "Territory Management") moduleName = "Master Setup";
         if (tab.label === "Distributor Monitoring") moduleName = "Sales Executive";
-        return (isGlobalAdmin && !isImpersonating) || modulesEnabled.includes("All") || modulesEnabled.includes(moduleName);
+        return isGlobalAdmin || modulesEnabled.includes("All") || modulesEnabled.includes(moduleName);
     });
     dynamicallyEnabledTabs.forEach(dTab => {
         if (!tabs.find(t => t.id === dTab.id)) tabs.push(dTab);
@@ -478,7 +475,7 @@ export function TopNavigation({
             <div className="hidden sm:block">
               <h1 className="font-display font-bold text-lg gradient-text">Field Senses</h1>
               <p className="text-xs text-muted-foreground capitalize">
-                {isGlobalAdmin && !isImpersonating ? "Superadmin" : `${userName} • ${rawRole.toLowerCase()}`}
+                {isGlobalAdmin ? "Superadmin" : `${userName} • ${rawRole.toLowerCase()}`}
               </p>
             </div>
           </div>
@@ -527,21 +524,6 @@ export function TopNavigation({
 
           {/* Right Actions */}
           <div className="flex items-center gap-3 shrink-0">
-            {isImpersonating && (
-              <Button 
-                variant="outline" 
-                size="sm" 
-                className="border-primary text-primary hover:bg-primary hover:text-primary-foreground gap-2"
-                onClick={() => {
-                  if (selectGlobalOrganization(null)) window.location.reload();
-                }}
-                title="Exit Tenant View"
-              >
-                <LogOut className="w-4 h-4 rotate-180" />
-                <span className="hidden sm:inline">Exit Tenant View</span>
-              </Button>
-            )}
-
             {userRole !== "superadmin" && (
               <NotificationBell 
                 onNotificationClick={handleTabClick} 

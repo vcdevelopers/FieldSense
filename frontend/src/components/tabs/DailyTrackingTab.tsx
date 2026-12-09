@@ -302,9 +302,16 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
     {
       key: "currentLocation",
       header: "Route / Location",
-      render: (value, row) => row.trackingType === "attendance_shift" && row.lastLocationStale
-        ? <span className="text-sm text-muted-foreground">Last known location (stale)</span>
-        : <LocationCell value={String(value)} status={row.status} />
+      render: (value, row) => (
+        <div className="flex flex-col gap-1">
+          <LocationCell value={String(value ?? "")} status={row.status} />
+          {row.trackingType === "attendance_shift" && row.lastLocationStale && (
+            <span className="text-[11px] text-amber-700">
+              Last reliable GPS fix is stale
+            </span>
+          )}
+        </div>
+      )
     },
     {
       key: "checkInTime",
