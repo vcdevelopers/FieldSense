@@ -1440,7 +1440,6 @@ export function LiveTrackingMap() {
           currentLocation: startLocationInput,
           checkInTime: startTime.toISOString(),
           status: "online",
-          date: startTime.toISOString().split('T')[0],
           plannedRouteSummary: routeSummary,
           vehicleType: vehicleType,
           startMeterReading: startMeterReading,

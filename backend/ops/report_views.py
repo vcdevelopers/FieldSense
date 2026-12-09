@@ -7,6 +7,7 @@ from core.authentication import EmployeeSessionAuthentication
 from core.authorization import get_authorized_employee_queryset, resolve_auth_context
 from core.permissions import IsAuthenticatedPrincipal, IsEmployeePrincipal
 from .ownership import scope_alerts, scope_employee, scope_organization
+from .tracking_quality import is_tracking_location_stale
 
 def haversine(lat1, lon1, lat2, lon2):
     if None in [lat1, lon1, lat2, lon2]: return 0.0
@@ -180,21 +181,33 @@ class ReportAPIView(APIView):
             total_breaches = scoped(GeoFenceAlert).count()
             
             summary = [
-                {"label": "Total Distance", "value": f"{total_dist:.1f} km", "trend": "", "icon": "Navigation"},
+                {"label": "Total Recorded Distance", "value": f"{total_dist:.1f} km", "trend": "", "icon": "Navigation"},
                 {"label": "Total Idle Time", "value": f"{total_idle:.1f} min", "trend": "", "icon": "Clock"},
                 {"label": "Geo Breaches", "value": str(total_breaches), "trend": "", "icon": "Shield"},
                 {"label": "Route Compliance", "value": "N/A", "trend": "", "icon": "CheckCircle2"},
             ]
             
             for emp in emps:
-                t_entries = qs.filter(employee_id=emp.pk)
+                t_entries = qs.filter(employee_id=emp.pk).order_by("checkInTime", "pk")
                 for t in t_entries:
                     breaches = scoped(GeoFenceAlert).filter(employee_id=emp.pk, organization_id=t.organization_id).count()
+                    quality_status = (
+                        "interrupted"
+                        if is_tracking_location_stale(t)
+                        else t.trackingQualityStatus
+                    )
                     data.append({
+                        "trackingId": str(t.pk),
+                        "attendanceEntryId": str(t.attendanceEntry_id) if t.attendanceEntry_id else None,
+                        "trackingType": t.trackingType,
                         "empId": emp.employeeId,
                         "employee": t.employeeName,
                         "date": t.date.strftime("%Y-%m-%d") if t.date else "",
                         "distance": f"{t.travelDistance} km",
+                        "recordedDistanceMeters": t.recordedDistanceMeters,
+                        "trackingQualityStatus": quality_status,
+                        "acceptedPointCount": t.acceptedPointCount,
+                        "excludedPointCount": t.excludedPointCount,
                         "idleTime": f"{t.idleTime} min",
                         "breaches": breaches,
                         "compliance": f"{t.planVsActual}%"

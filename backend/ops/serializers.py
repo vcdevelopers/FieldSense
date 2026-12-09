@@ -1,6 +1,11 @@
+import math
+
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework import serializers
 from .models import Meeting, TrackingEntry, EmployeeTask, Alert, AttendanceEntry, GeoFenceAlert, LeaveBalance, PerformanceMetric, EmployeeWallet, WithdrawalRequest, LeaveRequest, Message, TravelExpense, RegularizationRequest, VehicleConfig
-from .gps_policy import GPS_COORDINATE_FIELDS, GPS_EVENT_FIELDS, GPS_METADATA_FIELDS, validate_gps_event
+from .gps_policy import GPS_COORDINATE_FIELDS, GPS_EVENT_FIELDS, validate_gps_event
+from .tracking_quality import is_tracking_location_stale
 
 class OwnershipSerializer(serializers.ModelSerializer):
     def get_fields(self):
@@ -8,6 +13,7 @@ class OwnershipSerializer(serializers.ModelSerializer):
         for name in (
             "organization", "employee", "organizer_employee", "internal_attendees",
             "sender_employee", "recipient_employee", "subject_employee",
+            "attendanceEntry",
         ):
             if name in fields:
                 fields[name].read_only = True
@@ -19,26 +25,13 @@ class OwnershipSerializer(serializers.ModelSerializer):
 
 
 class GPSMetadataSerializer(OwnershipSerializer):
-    checkInLocationAccuracyMeters = serializers.JSONField(required=False, allow_null=True, write_only=True)
-    checkInLocationTimestamp = serializers.JSONField(required=False, allow_null=True, write_only=True)
-    checkOutLocationAccuracyMeters = serializers.JSONField(required=False, allow_null=True, write_only=True)
-    checkOutLocationTimestamp = serializers.JSONField(required=False, allow_null=True, write_only=True)
+    checkInLocationAccuracyMeters = serializers.FloatField(required=False, allow_null=True, write_only=True)
+    checkInLocationTimestamp = serializers.DateTimeField(required=False, allow_null=True, write_only=True)
+    checkOutLocationAccuracyMeters = serializers.FloatField(required=False, allow_null=True, write_only=True)
+    checkOutLocationTimestamp = serializers.DateTimeField(required=False, allow_null=True, write_only=True)
 
     def _validate_gps_event(self, event):
         validate_gps_event(self.initial_data, event)
-
-    @staticmethod
-    def _discard_unpersisted_gps_metadata(validated_data):
-        for field in GPS_METADATA_FIELDS:
-            validated_data.pop(field, None)
-        return validated_data
-
-    def create(self, validated_data):
-        return super().create(self._discard_unpersisted_gps_metadata(validated_data))
-
-    def update(self, instance, validated_data):
-        return super().update(instance, self._discard_unpersisted_gps_metadata(validated_data))
-
 
 class MeetingSerializer(OwnershipSerializer):
     class Meta:
@@ -50,10 +43,49 @@ class TrackingEntrySerializer(GPSMetadataSerializer):
     checkInLocationLng = serializers.JSONField(required=False, allow_null=True, write_only=True)
     checkOutLocationLat = serializers.JSONField(required=False, allow_null=True, write_only=True)
     checkOutLocationLng = serializers.JSONField(required=False, allow_null=True, write_only=True)
+    attendanceEntryId = serializers.SerializerMethodField()
+    lastLocationStale = serializers.SerializerMethodField()
+    trackingQualityStatus = serializers.SerializerMethodField()
 
     class Meta:
         model = TrackingEntry
         fields = '__all__'
+        read_only_fields = (
+            "trackingType",
+            "attendanceEntry",
+            "date",
+            "recordedDistanceMeters",
+            "acceptedPointCount",
+            "excludedPointCount",
+            "lastLocationAcquiredAt",
+            "lastLocationReceivedAt",
+            "lastLocationAccuracyMeters",
+            "lastReliableLocationLat",
+            "lastReliableLocationLng",
+            "lastReliableLocationAcquiredAt",
+            "trackingQualityStatus",
+        )
+
+    def get_attendanceEntryId(self, obj):
+        return obj.attendanceEntry_id
+
+    def get_lastLocationStale(self, obj):
+        return is_tracking_location_stale(obj)
+
+    def get_trackingQualityStatus(self, obj):
+        if self.get_lastLocationStale(obj):
+            return "interrupted"
+        return obj.trackingQualityStatus
+
+    def create(self, validated_data):
+        for field in GPS_COORDINATE_FIELDS:
+            validated_data.pop(field, None)
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        for field in GPS_COORDINATE_FIELDS:
+            validated_data.pop(field, None)
+        return super().update(instance, validated_data)
 
     def validate(self, attrs):
         payload = self.initial_data
@@ -84,16 +116,6 @@ class TrackingEntrySerializer(GPSMetadataSerializer):
             self._validate_gps_event("checkOut")
         return attrs
 
-    def create(self, validated_data):
-        for field in GPS_COORDINATE_FIELDS:
-            validated_data.pop(field, None)
-        return super().create(validated_data)
-
-    def update(self, instance, validated_data):
-        for field in GPS_COORDINATE_FIELDS:
-            validated_data.pop(field, None)
-        return super().update(instance, validated_data)
-
 class EmployeeTaskSerializer(OwnershipSerializer):
     class Meta:
         model = EmployeeTask
@@ -108,6 +130,24 @@ class AttendanceEntrySerializer(GPSMetadataSerializer):
     class Meta:
         model = AttendanceEntry
         fields = '__all__'
+        read_only_fields = (
+            "employeeName",
+            "employeeCode",
+            "designation",
+            "date",
+            "scheduledShift",
+            "actualCheckIn",
+            "actualCheckOut",
+            "totalHoursWorked",
+            "status",
+            "checkInPhoto",
+            "checkOutPhoto",
+            "checkInLocationLat",
+            "checkInLocationLng",
+            "checkOutLocationLat",
+            "checkOutLocationLng",
+            "isRegularized",
+        )
 
     def validate(self, attrs):
         payload = self.initial_data
@@ -137,6 +177,68 @@ class AttendanceEntrySerializer(GPSMetadataSerializer):
         )
         if check_out_transition or check_out_metadata_supplied:
             self._validate_gps_event("checkOut")
+        return attrs
+
+
+class AttendanceCheckInSerializer(serializers.Serializer):
+    idempotencyKey = serializers.UUIDField()
+    checkInPhoto = serializers.CharField(allow_blank=False, trim_whitespace=False)
+    checkInLocationLat = serializers.JSONField()
+    checkInLocationLng = serializers.JSONField()
+    checkInLocationAccuracyMeters = serializers.JSONField()
+    checkInLocationTimestamp = serializers.JSONField()
+
+
+class AttendanceCheckOutSerializer(serializers.Serializer):
+    idempotencyKey = serializers.UUIDField()
+    checkOutPhoto = serializers.CharField(allow_blank=False, trim_whitespace=False)
+    checkOutLocationLat = serializers.JSONField()
+    checkOutLocationLng = serializers.JSONField()
+    checkOutLocationAccuracyMeters = serializers.JSONField()
+    checkOutLocationTimestamp = serializers.JSONField()
+
+
+class TrackingPointInputSerializer(serializers.Serializer):
+    clientPointId = serializers.UUIDField()
+    latitude = serializers.FloatField()
+    longitude = serializers.FloatField()
+    accuracyMeters = serializers.FloatField()
+    acquiredAt = serializers.DateTimeField()
+    speedMetersPerSecond = serializers.FloatField(required=False, allow_null=True)
+    observationType = serializers.ChoiceField(choices=("movement", "heartbeat"))
+
+    def validate(self, attrs):
+        payload = self.initial_data
+        for field in ("latitude", "longitude", "accuracyMeters"):
+            value = payload.get(field)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise serializers.ValidationError({field: "Must be a finite number."})
+        if not -90 <= attrs["latitude"] <= 90:
+            raise serializers.ValidationError({"latitude": "Must be between -90 and 90 degrees."})
+        if not -180 <= attrs["longitude"] <= 180:
+            raise serializers.ValidationError({"longitude": "Must be between -180 and 180 degrees."})
+        if attrs["accuracyMeters"] <= 0:
+            raise serializers.ValidationError({"accuracyMeters": "Must be greater than 0 metres."})
+
+        raw_timestamp = payload.get("acquiredAt")
+        parsed_timestamp = parse_datetime(raw_timestamp) if isinstance(raw_timestamp, str) else None
+        if parsed_timestamp is None or timezone.is_naive(parsed_timestamp):
+            raise serializers.ValidationError(
+                {"acquiredAt": "Provide an ISO-8601 timestamp with a timezone."}
+            )
+        if attrs["acquiredAt"] != parsed_timestamp:
+            attrs["acquiredAt"] = parsed_timestamp
+
+        speed = payload.get("speedMetersPerSecond")
+        if speed is not None and (
+            isinstance(speed, bool)
+            or not isinstance(speed, (int, float))
+            or not math.isfinite(speed)
+            or speed < 0
+        ):
+            raise serializers.ValidationError(
+                {"speedMetersPerSecond": "Must be a finite nonnegative number or null."}
+            )
         return attrs
 
 class GeoFenceAlertSerializer(OwnershipSerializer):

@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { DataTable, Column } from "@/components/ui/DataTable";
 import { format } from "date-fns";
+import { getAttendanceElapsedMilliseconds } from "@/lib/attendanceTime";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { DailyTrackingDetailModal } from "@/components/modals/DailyTrackingDetailModal";
 import { Button } from "@/components/ui/button";
@@ -22,6 +23,7 @@ import { RegularizationAdminTab } from "@/components/tabs/RegularizationAdminTab
 import { VehicleManagementSettings } from "@/components/tabs/VehicleManagementSettings";
 
 import { useMasterData } from "@/contexts/MasterDataContext";
+import api from "@/lib/api";
 import { TrackingEntry, AttendanceEntry, GeoFenceAlert } from "@/data/sharedTypes";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -115,7 +117,23 @@ const LocationCell = ({ value, status }: { value: string, status: string }) => {
 export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "team" }) {
   const { trackingEntries, attendanceEntries, geoFenceAlerts, roles, rolePermissions, employees } = useMasterData();
   const rawRole = sessionStorage.getItem("userRole") || "EMPLOYEE";
-  const [selectedDate, setSelectedDate] = useState<string>(format(new Date(), "yyyy-MM-dd"));
+  const [selectedDate, setSelectedDate] = useState("");
+  const [businessDateError, setBusinessDateError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api.get<{ businessDate: string }>("/api/ops/attendance/business-date/")
+      .then(({ data }) => {
+        if (active) setSelectedDate(data.businessDate);
+      })
+      .catch((error: unknown) => {
+        console.error("Could not load the server business date.", error);
+        if (active) setBusinessDateError("Could not load the server business date. Choose a date to continue.");
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
   
   // --- PERMISSION CHECKS ---
   const currentRole = roles?.find(r => r.roleCode?.toLowerCase() === rawRole.toLowerCase());
@@ -154,7 +172,7 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
 
   const trackingData = [...trackingEntries]
     .filter(entry => {
-      const entryDate = entry.checkInTime ? entry.checkInTime.split('T')[0] : "";
+      const entryDate = entry.date || "";
       if (entryDate !== selectedDate) return false;
       return viewMode === "team" || 
         entry.employeeId === employeeId || 
@@ -163,13 +181,12 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
         entry.employeeName.toLowerCase().split(' ').sort().join(' ') === userName.toLowerCase().split(' ').sort().join(' ');
     })
     .sort((a, b) => new Date(b.checkInTime).getTime() - new Date(a.checkInTime).getTime())
-    .filter((entry, index, self) => index === self.findIndex((t) => t.employeeId === entry.employeeId))
     .map(tracking => {
-      const matchingAttendance = attendanceData.find(a => a.employeeCode === tracking.employeeId);
+      const matchingAttendance = tracking.attendanceEntryId
+        ? attendanceData.find(a => a.id === tracking.attendanceEntryId)
+        : undefined;
       return {
         ...tracking,
-        checkInTime: matchingAttendance?.actualCheckIn || tracking.checkInTime,
-        checkOutTime: matchingAttendance?.actualCheckOut || tracking.checkOutTime,
         status: matchingAttendance?.actualCheckOut ? 'completed' : tracking.status,
         checkInLocation: matchingAttendance?.checkInLocationLat && matchingAttendance?.checkInLocationLng 
           ? `${matchingAttendance.checkInLocationLat},${matchingAttendance.checkInLocationLng}` 
@@ -266,7 +283,7 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
               )}
               <span
                 className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-card ${
-                  row.status === "online"
+                  row.status === "online" && !(row.trackingType === "attendance_shift" && row.lastLocationStale)
                     ? "bg-success animate-pulse"
                     : row.status === "idle"
                     ? "bg-warning animate-pulse"
@@ -285,7 +302,9 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
     {
       key: "currentLocation",
       header: "Route / Location",
-      render: (value, row) => <LocationCell value={String(value)} status={row.status} />
+      render: (value, row) => row.trackingType === "attendance_shift" && row.lastLocationStale
+        ? <span className="text-sm text-muted-foreground">Last known location (stale)</span>
+        : <LocationCell value={String(value)} status={row.status} />
     },
     {
       key: "checkInTime",
@@ -357,30 +376,10 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
       header: "Total Time",
       render: (_, row) => {
         if (!row.checkInTime) return <span className="text-muted-foreground">-</span>;
-        
-        let start = 0;
-        if (String(row.checkInTime).includes(':') && !String(row.checkInTime).includes('T')) {
-          const now = new Date();
-          const [hours, minutes] = String(row.checkInTime).split(':');
-          now.setHours(parseInt(hours, 10), parseInt(minutes, 10), 0, 0);
-          start = now.getTime();
-        } else {
-          start = new Date(String(row.checkInTime)).getTime();
-        }
-
-        let end = new Date().getTime();
-        if (row.checkOutTime) {
-          if (String(row.checkOutTime).includes(':') && !String(row.checkOutTime).includes('T')) {
-            const now = new Date();
-            const [hours, minutes] = String(row.checkOutTime).split(':');
-            now.setHours(parseInt(hours, 10), parseInt(minutes, 10), 0, 0);
-            end = now.getTime();
-          } else {
-            end = new Date(String(row.checkOutTime)).getTime();
-          }
-        }
-
-        const elapsed = Math.max(0, end - start);
+        const elapsed = getAttendanceElapsedMilliseconds(
+          String(row.checkInTime),
+          row.checkOutTime ? String(row.checkOutTime) : null,
+        );
         const hours = Math.floor(elapsed / 3600000);
         const minutes = Math.floor((elapsed % 3600000) / 60000);
         
@@ -397,7 +396,9 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
     {
       key: "status",
       header: "Status",
-      render: (value) => <StatusBadge status={value as "online" | "offline" | "completed"} pulse={value === "online"} />,
+      render: (value, row) => row.trackingType === "attendance_shift" && row.lastLocationStale
+        ? <span className="text-sm text-muted-foreground">Tracking interrupted</span>
+        : <StatusBadge status={value as "online" | "offline" | "completed"} pulse={value === "online"} />,
     },
     {
       key: "actions",
@@ -839,6 +840,10 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
         <DataTable
           data={trackingData}
           columns={liveTrackingColumns}
+          onView={(entry) => {
+            setSelectedEmployee(entry);
+            setIsDetailModalOpen(true);
+          }}
           searchPlaceholder="Search employees..."
           showExport={canExport}
           onExport={canExport ? handleExport : undefined}
@@ -916,6 +921,9 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
             onChange={(e) => setSelectedDate(e.target.value)}
             className="w-auto h-9"
           />
+          {businessDateError && (
+            <span className="text-xs text-destructive" role="alert">{businessDateError}</span>
+          )}
         </div>
       </div>
 
@@ -948,7 +956,8 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
           setSelectedEmployee(null);
         }}
         employeeId={selectedEmployee?.employeeId || ""}
-        date={new Date().toISOString().split('T')[0]}
+        date={selectedEmployee?.date || selectedDate}
+        trackingId={selectedEmployee?.id}
         initialData={selectedEmployee}
       />
 

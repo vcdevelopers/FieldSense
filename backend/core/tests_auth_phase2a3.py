@@ -1,6 +1,7 @@
 """Isolated security and authorization tests for Phase 2A.3 (Core & Ops RBAC and Org Isolation)."""
 
 from datetime import date, datetime, timedelta
+from uuid import uuid4
 from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone
@@ -619,15 +620,9 @@ class Phase2A3AuthorizationAndIsolationTests(APITestCase):
             format="json",
             HTTP_X_CSRFTOKEN=mgr_csrf,
         )
-        self.assertEqual(mgr_approve.status_code, 200)
+        self.assertEqual(mgr_approve.status_code, 400, mgr_approve.data)
         self.reg_a1.refresh_from_db()
-        self.assertEqual(self.reg_a1.status, "Approved")
-        self.assertTrue(
-            Alert.objects.filter(
-                type="tracking_update",
-                relatedEntityId=self.emp_a1.employeeId,
-            ).exists()
-        )
+        self.assertEqual(self.reg_a1.status, "Pending")
 
     # 8. Completed-shift route / tracking mutation rejected (409 Conflict)
     def test_completed_shift_mutation_rejected(self):
@@ -981,43 +976,50 @@ class Phase2A3AuthorizationAndIsolationTests(APITestCase):
 
     # 17. Legitimate employee Check-In and Check-Out + authorized regularization of completed attendance
     def test_legitimate_checkin_checkout_and_authorized_regularization(self):
-        emp_client, emp_csrf = self._login_client(self.emp_a2.email)
-        today_str = (timezone.localdate() - timedelta(days=1)).isoformat()
+        lifecycle_employee = Employee.objects.create(
+            organization=self.org_a,
+            employeeId="EMP0003",
+            fullName="Charlie Org A",
+            email="charlie@orga.test",
+            mobileNumber="9000000010",
+            password=self.fixture_password_hash,
+            roleId=self.role_emp_a,
+            reportingManager=str(self.mgr_a.pk),
+            designation="Field Exec",
+            employmentType="Full-time",
+            workMode="Field",
+            joiningDate=timezone.localdate(),
+            accountStatus=True,
+        )
+        emp_client, emp_csrf = self._login_client(lifecycle_employee.email)
         # Check-In
         att_create = emp_client.post(
-            "/api/ops/attendance/",
+            "/api/ops/attendance/check-in/",
             {
-                "employeeName": "Spoofed Name",
-                "employeeCode": "SPOOF999",
-                "employee": self.emp_b1.pk,
-                "organization": self.org_b.pk,
-                "designation": self.emp_a2.designation,
-                "date": today_str,
-                "scheduledShift": "09:00 - 18:00",
-                "actualCheckIn": "09:15 AM",
+                "idempotencyKey": str(uuid4()),
+                "checkInPhoto": "data:image/png;base64,EMPLOYEE_CHECKIN",
                 "checkInLocationLat": 0.0,
                 "checkInLocationLng": 0.0,
                 "checkInLocationAccuracyMeters": 25.0,
                 "checkInLocationTimestamp": timezone.now().isoformat(),
-                "status": "present",
             },
             format="json",
             HTTP_X_CSRFTOKEN=emp_csrf,
         )
-        self.assertEqual(att_create.status_code, 201)
-        att_id = att_create.json()["id"]
-        self.assertEqual(att_create.json()["employeeCode"], self.emp_a2.employeeId)
-        self.assertEqual(att_create.json()["employeeName"], self.emp_a2.fullName)
+        self.assertEqual(att_create.status_code, 201, att_create.data)
+        att_id = att_create.json()["attendance"]["id"]
+        self.assertEqual(att_create.json()["attendance"]["employeeCode"], lifecycle_employee.employeeId)
+        self.assertEqual(att_create.json()["attendance"]["employeeName"], lifecycle_employee.fullName)
         attendance = AttendanceEntry.objects.get(pk=att_id)
-        self.assertEqual(attendance.employee_id, self.emp_a2.pk)
+        self.assertEqual(attendance.employee_id, lifecycle_employee.pk)
         self.assertEqual(attendance.organization_id, self.org_a.pk)
 
         # Check-Out
-        att_checkout = emp_client.patch(
-            f"/api/ops/attendance/{att_id}/",
+        att_checkout = emp_client.post(
+            "/api/ops/attendance/check-out/",
             {
-                "actualCheckOut": "06:15 PM",
-                "totalHoursWorked": 9.0,
+                "idempotencyKey": str(uuid4()),
+                "checkOutPhoto": "data:image/png;base64,EMPLOYEE_CHECKOUT",
                 "checkOutLocationLat": 1.0,
                 "checkOutLocationLng": 1.0,
                 "checkOutLocationAccuracyMeters": 25.0,
@@ -1026,18 +1028,18 @@ class Phase2A3AuthorizationAndIsolationTests(APITestCase):
             format="json",
             HTTP_X_CSRFTOKEN=emp_csrf,
         )
-        self.assertEqual(att_checkout.status_code, 200)
+        self.assertEqual(att_checkout.status_code, 200, att_checkout.data)
         attendance.refresh_from_db()
-        self.assertEqual(attendance.employee_id, self.emp_a2.pk)
+        self.assertEqual(attendance.employee_id, lifecycle_employee.pk)
         self.assertEqual(attendance.organization_id, self.org_a.pk)
 
         # Employee submits regularization on completed attendance; Admin A approves
         reg_create = emp_client.post(
             "/api/ops/regularization-requests/",
             {
-                "employeeId": self.emp_a2.employeeId,
-                "employeeName": self.emp_a2.fullName,
-                "date": today_str,
+                "employeeId": lifecycle_employee.employeeId,
+                "employeeName": lifecycle_employee.fullName,
+                "date": attendance.date.isoformat(),
                 "type": "Check Out",
                 "requestedTime": "06:30 PM",
                 "reason": "Forgot to tap check-out on time",
@@ -1045,7 +1047,7 @@ class Phase2A3AuthorizationAndIsolationTests(APITestCase):
             format="json",
             HTTP_X_CSRFTOKEN=emp_csrf,
         )
-        self.assertEqual(reg_create.status_code, 201)
+        self.assertEqual(reg_create.status_code, 201, reg_create.data)
         reg_id = reg_create.json()["id"]
 
         admin_client, admin_csrf = self._login_client(self.admin_a.email)

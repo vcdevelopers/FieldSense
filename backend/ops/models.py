@@ -1,4 +1,5 @@
 from django.db import models
+from django.utils import timezone
 from core.models import generate_uuid, Employee, Organization
 
 class Meeting(models.Model):
@@ -86,6 +87,43 @@ class TrackingEntry(models.Model):
     currentLocation = models.CharField(max_length=200)
     checkInTime = models.DateTimeField()
     checkOutTime = models.DateTimeField(blank=True, null=True)
+    TRACKING_TYPE_CHOICES = (
+        ('legacy', 'legacy'),
+        ('trip', 'trip'),
+        ('attendance_shift', 'attendance_shift'),
+    )
+    trackingType = models.CharField(max_length=30, choices=TRACKING_TYPE_CHOICES, default='legacy', db_index=True)
+    attendanceEntry = models.ForeignKey(
+        "AttendanceEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="tracking_shifts",
+    )
+    checkInLocationAccuracyMeters = models.FloatField(blank=True, null=True)
+    checkInLocationTimestamp = models.DateTimeField(blank=True, null=True)
+    checkOutLocationAccuracyMeters = models.FloatField(blank=True, null=True)
+    checkOutLocationTimestamp = models.DateTimeField(blank=True, null=True)
+    recordedDistanceMeters = models.FloatField(default=0)
+    acceptedPointCount = models.PositiveIntegerField(default=0)
+    excludedPointCount = models.PositiveIntegerField(default=0)
+    lastLocationAcquiredAt = models.DateTimeField(blank=True, null=True)
+    lastLocationReceivedAt = models.DateTimeField(blank=True, null=True)
+    lastLocationAccuracyMeters = models.FloatField(blank=True, null=True)
+    lastReliableLocationLat = models.FloatField(blank=True, null=True)
+    lastReliableLocationLng = models.FloatField(blank=True, null=True)
+    lastReliableLocationAcquiredAt = models.DateTimeField(blank=True, null=True)
+    TRACKING_QUALITY_CHOICES = (
+        ('insufficient_quality', 'insufficient_quality'),
+        ('recording', 'recording'),
+        ('interrupted', 'interrupted'),
+        ('complete', 'complete'),
+    )
+    trackingQualityStatus = models.CharField(
+        max_length=30,
+        choices=TRACKING_QUALITY_CHOICES,
+        default='insufficient_quality',
+    )
     travelDistance = models.FloatField(default=0)
     idleTime = models.FloatField(default=0)
     planVsActual = models.FloatField(default=0)
@@ -115,11 +153,44 @@ class TrackingEntry(models.Model):
                 ),
                 name='trackingentry_ownership_pair',
             ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        trackingType='attendance_shift',
+                        attendanceEntry__isnull=False,
+                        employee__isnull=False,
+                        organization__isnull=False,
+                    )
+                    | models.Q(
+                        trackingType__in=('legacy', 'trip'),
+                        attendanceEntry__isnull=True,
+                    )
+                ),
+                name='tracking_shift_association_valid',
+            ),
+            models.UniqueConstraint(
+                fields=['employee'],
+                condition=models.Q(
+                    trackingType='attendance_shift',
+                    checkOutTime__isnull=True,
+                ),
+                name='one_active_attendance_shift',
+            ),
+            models.UniqueConstraint(
+                fields=['attendanceEntry'],
+                condition=models.Q(attendanceEntry__isnull=False),
+                name='one_shift_per_attendance_entry',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(recordedDistanceMeters__gte=0),
+                name='track_recorded_dist_nonneg',
+            ),
         ]
         indexes = [
             models.Index(fields=['employeeId', 'date'], name='track_emp_date_idx'),
             models.Index(fields=['organization', 'employee', 'date'], name='track_org_owner_date_idx'),
             models.Index(fields=['date', 'status'], name='track_date_status_idx'),
+            models.Index(fields=['employee', 'trackingType', 'checkOutTime'], name='track_active_shift_idx'),
         ]
 
 class EmployeeTask(models.Model):
@@ -224,8 +295,12 @@ class AttendanceEntry(models.Model):
     checkOutPhoto = models.TextField(blank=True, null=True)
     checkInLocationLat = models.FloatField(blank=True, null=True)
     checkInLocationLng = models.FloatField(blank=True, null=True)
+    checkInLocationAccuracyMeters = models.FloatField(blank=True, null=True)
+    checkInLocationTimestamp = models.DateTimeField(blank=True, null=True)
     checkOutLocationLat = models.FloatField(blank=True, null=True)
     checkOutLocationLng = models.FloatField(blank=True, null=True)
+    checkOutLocationAccuracyMeters = models.FloatField(blank=True, null=True)
+    checkOutLocationTimestamp = models.DateTimeField(blank=True, null=True)
     
     isRegularized = models.BooleanField(default=False)
 
@@ -247,6 +322,94 @@ class AttendanceEntry(models.Model):
             models.Index(fields=['organization', 'employee', 'date'], name='att_org_owner_date_idx'),
             models.Index(fields=['date'], name='att_date_idx'),
         ]
+
+
+class AttendanceLifecycleOperation(models.Model):
+    OPERATION_CHOICES = (
+        ('check_in', 'check_in'),
+        ('check_out', 'check_out'),
+    )
+
+    id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
+    idempotencyKey = models.UUIDField(unique=True)
+    operation = models.CharField(max_length=10, choices=OPERATION_CHOICES)
+    requestHash = models.CharField(max_length=64)
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name='+')
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, related_name='+')
+    attendanceEntry = models.ForeignKey(AttendanceEntry, on_delete=models.PROTECT, related_name='+')
+    trackingEntry = models.ForeignKey(TrackingEntry, on_delete=models.PROTECT, related_name='+')
+    createdAt = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['employee', 'createdAt'], name='att_op_emp_created_idx'),
+        ]
+
+
+class TrackingPoint(models.Model):
+    OBSERVATION_TYPE_CHOICES = (
+        ('initial', 'initial'),
+        ('movement', 'movement'),
+        ('heartbeat', 'heartbeat'),
+        ('final', 'final'),
+    )
+    QUALITY_STATUS_CHOICES = (
+        ('accepted', 'accepted'),
+        ('coarse', 'coarse'),
+        ('excluded', 'excluded'),
+    )
+
+    id = models.CharField(max_length=50, primary_key=True, default=generate_uuid, editable=False)
+    trackingEntry = models.ForeignKey(
+        TrackingEntry,
+        on_delete=models.PROTECT,
+        related_name='points',
+    )
+    clientPointId = models.UUIDField()
+    latitude = models.FloatField()
+    longitude = models.FloatField()
+    accuracyMeters = models.FloatField()
+    acquiredAt = models.DateTimeField()
+    receivedAt = models.DateTimeField(default=timezone.now)
+    speedMetersPerSecond = models.FloatField(blank=True, null=True)
+    observationType = models.CharField(max_length=20, choices=OBSERVATION_TYPE_CHOICES)
+    qualityStatus = models.CharField(
+        max_length=20,
+        choices=QUALITY_STATUS_CHOICES,
+        default='accepted',
+    )
+    distanceIncluded = models.BooleanField(default=False)
+    exclusionReason = models.CharField(max_length=40, blank=True, default='')
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['trackingEntry', 'clientPointId'],
+                name='tracking_point_client_id_unique',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(latitude__gte=-90)
+                    & models.Q(latitude__lte=90)
+                    & models.Q(longitude__gte=-180)
+                    & models.Q(longitude__lte=180)
+                    & models.Q(accuracyMeters__gt=0)
+                ),
+                name='track_point_coords_valid',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(speedMetersPerSecond__isnull=True)
+                    | models.Q(speedMetersPerSecond__gte=0)
+                ),
+                name='track_point_speed_nonneg',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['trackingEntry', 'acquiredAt'], name='track_point_acquired_idx'),
+            models.Index(fields=['trackingEntry', 'receivedAt'], name='track_point_received_idx'),
+        ]
+
 
 class GeoFenceAlert(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True, related_name="+")

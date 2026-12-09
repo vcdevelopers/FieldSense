@@ -425,6 +425,19 @@ export interface TrackingEntry {
   employeeCode?: string;
   checkInPhoto?: string;
   checkOutPhoto?: string;
+  trackingType?: "legacy" | "trip" | "attendance_shift";
+  attendanceEntryId?: string | null;
+  recordedDistanceMeters?: number;
+  acceptedPointCount?: number;
+  excludedPointCount?: number;
+  trackingQualityStatus?: "insufficient_quality" | "recording" | "interrupted" | "complete";
+  lastLocationAcquiredAt?: string | null;
+  lastLocationReceivedAt?: string | null;
+  lastLocationAccuracyMeters?: number | null;
+  lastReliableLocationLat?: number | null;
+  lastReliableLocationLng?: number | null;
+  lastReliableLocationAcquiredAt?: string | null;
+  lastLocationStale?: boolean;
 }
 
 // ============= EMPLOYEE PORTAL TYPES =============
@@ -544,7 +557,31 @@ export interface AttendanceEntry {
   checkInLocationLng?: number;
   checkOutLocationLat?: number;
   checkOutLocationLng?: number;
+  checkInLocationAccuracyMeters?: number;
+  checkInLocationTimestamp?: string;
+  checkOutLocationAccuracyMeters?: number;
+  checkOutLocationTimestamp?: string;
   isRegularized?: boolean;
+}
+
+export interface AttendanceLifecycleResponse {
+  attendance: AttendanceEntry;
+  tracking: TrackingEntry;
+  replayed: boolean;
+}
+
+export interface ActiveAttendanceShiftResponse {
+  businessDate: string;
+  businessTimezone: string;
+  active: boolean;
+  attendance: AttendanceEntry | null;
+  tracking: TrackingEntry | null;
+  operation: {
+    idempotencyKey: string;
+    operation: "check_in" | "check_out";
+    attendance: AttendanceEntry;
+    tracking: TrackingEntry;
+  } | null;
 }
 
 export interface GeoFenceAlert {

@@ -3,6 +3,7 @@ from datetime import timedelta
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
+from uuid import uuid4
 
 from core.authentication import SESSION_AUTH_KEY
 from core.models import Employee, Organization, Role
@@ -67,9 +68,23 @@ class AttendanceGpsEnforcementTests(APITestCase):
         return payload
 
     def _post_attendance(self, payload):
+        lifecycle_payload = {
+            "idempotencyKey": str(uuid4()),
+            "checkInPhoto": "data:image/jpeg;base64,test-proof",
+            **{
+                field: payload[field]
+                for field in (
+                    "checkInLocationLat",
+                    "checkInLocationLng",
+                    "checkInLocationAccuracyMeters",
+                    "checkInLocationTimestamp",
+                )
+                if field in payload
+            },
+        }
         return self.client.post(
-            "/api/ops/attendance/",
-            payload,
+            "/api/ops/attendance/check-in/",
+            lifecycle_payload,
             format="json",
             HTTP_X_CSRFTOKEN=self.csrf,
         )
@@ -77,12 +92,21 @@ class AttendanceGpsEnforcementTests(APITestCase):
     def test_policy_endpoint_returns_configured_server_policy(self):
         response = self.client.get("/api/ops/attendance/gps-policy/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), DEFAULT_GPS_POLICY)
+        payload = response.json()
+        for key, value in DEFAULT_GPS_POLICY.items():
+            self.assertEqual(payload[key], value)
+        self.assertEqual(payload["movement_threshold_meters"], 25.0)
+        self.assertEqual(payload["minimum_movement_interval_seconds"], 10.0)
+        self.assertEqual(payload["heartbeat_target_seconds"], 60.0)
+        self.assertEqual(payload["maximum_tracking_gap_seconds"], 300.0)
+        self.assertEqual(payload["stale_after_seconds"], 120.0)
+        self.assertEqual(payload["maximum_observation_delay_hours"], 24.0)
+        self.assertEqual(payload["reliable_route_accuracy_max_meters"], 100.0)
 
     def test_valid_checkin_accepts_zero_coordinates_and_persists_coordinates(self):
         response = self._post_attendance(self._attendance_payload())
         self.assertEqual(response.status_code, 201, response.data)
-        entry = AttendanceEntry.objects.get(pk=response.data["id"])
+        entry = AttendanceEntry.objects.get(pk=response.data["attendance"]["id"])
         self.assertEqual(entry.checkInLocationLat, 0.0)
         self.assertEqual(entry.checkInLocationLng, 0.0)
         self.assertNotIn("checkInLocationAccuracyMeters", response.data)
@@ -162,11 +186,14 @@ class AttendanceGpsEnforcementTests(APITestCase):
     def test_checkout_requires_fresh_gps_and_keeps_attendance_open_on_failure(self):
         created = self._post_attendance(self._attendance_payload())
         self.assertEqual(created.status_code, 201, created.data)
-        entry_id = created.data["id"]
+        entry_id = created.data["attendance"]["id"]
 
-        rejected = self.client.patch(
-            f"/api/ops/attendance/{entry_id}/",
-            {"actualCheckOut": "06:00 PM"},
+        rejected = self.client.post(
+            "/api/ops/attendance/check-out/",
+            {
+                "idempotencyKey": str(uuid4()),
+                "checkOutPhoto": "data:image/jpeg;base64,test-proof",
+            },
             format="json",
             HTTP_X_CSRFTOKEN=self.csrf,
         )
@@ -174,9 +201,13 @@ class AttendanceGpsEnforcementTests(APITestCase):
         entry = AttendanceEntry.objects.get(pk=entry_id)
         self.assertIsNone(entry.actualCheckOut)
 
-        accepted = self.client.patch(
-            f"/api/ops/attendance/{entry_id}/",
-            {"actualCheckOut": "06:00 PM", **self._gps("checkOut")},
+        accepted = self.client.post(
+            "/api/ops/attendance/check-out/",
+            {
+                "idempotencyKey": str(uuid4()),
+                "checkOutPhoto": "data:image/jpeg;base64,test-proof",
+                **self._gps("checkOut"),
+            },
             format="json",
             HTTP_X_CSRFTOKEN=self.csrf,
         )
@@ -185,18 +216,22 @@ class AttendanceGpsEnforcementTests(APITestCase):
         self.assertEqual(entry.checkOutLocationLat, 0.0)
         self.assertEqual(entry.checkOutLocationLng, 0.0)
 
-    def test_unrelated_attendance_metadata_update_does_not_require_new_gps(self):
+    def test_generic_attendance_lifecycle_update_is_blocked(self):
         created = self._post_attendance(self._attendance_payload())
         self.assertEqual(created.status_code, 201, created.data)
         response = self.client.patch(
-            f"/api/ops/attendance/{created.data['id']}/",
+            f"/api/ops/attendance/{created.data['attendance']['id']}/",
             {"totalHoursWorked": 1.5},
             format="json",
             HTTP_X_CSRFTOKEN=self.csrf,
         )
-        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(
+            AttendanceEntry.objects.get(pk=created.data["attendance"]["id"]).totalHoursWorked,
+            0,
+        )
 
-    def test_tracking_api_cannot_create_or_complete_a_shift_without_gps(self):
+    def test_generic_trip_creation_and_completion_require_gps(self):
         tracking_payload = {
             "employeeId": self.employee.employeeId,
             "employeeName": self.employee.fullName,

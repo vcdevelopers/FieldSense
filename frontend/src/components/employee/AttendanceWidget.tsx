@@ -1,17 +1,33 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Camera, MapPin, CheckCircle2, Clock, X, Navigation, Image as ImageIcon, ChevronLeft, AlertTriangle, SwitchCamera } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useMasterData } from '@/contexts/MasterDataContext';
-import { AttendanceEntry, TrackingEntry, PortalEmployee as Employee } from '@/data/sharedTypes';
+import {
+  ActiveAttendanceShiftResponse,
+  AttendanceEntry,
+  AttendanceLifecycleResponse,
+  PortalEmployee as Employee,
+} from '@/data/sharedTypes';
 import { RegularizationDrawer } from './RegularizationDrawer';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
+import {
+  formatLocalAttendanceTime,
+  getAttendanceElapsedMilliseconds,
+} from '@/lib/attendanceTime';
 import { useTransparentLogo } from '@/hooks/useTransparentLogo';
 import { useGeolocation } from '@/hooks/useGeolocation';
 import api from '@/lib/api';
+import {
+  AttendanceLifecycleOperation,
+  PendingAttendanceRequest,
+  clearPendingAttendanceRequest,
+  readPendingAttendanceRequest,
+  savePendingAttendanceRequest,
+} from '@/lib/attendanceLifecycle';
 import {
   GpsLocation,
   GpsPolicy,
@@ -28,6 +44,10 @@ import {
   isVideoElementReadyForCapture,
   hasLiveVideoTrack,
 } from '@/hooks/useCamera';
+import {
+  AttendanceTrackingProvider,
+  TrackingStatus,
+} from '@/lib/attendanceTracking';
 
 function getApiErrorMessage(error: unknown, fallback: string): string {
   const responseData = (
@@ -55,43 +75,13 @@ const WorkTimer = ({ checkInTime, checkOutTime }: { checkInTime?: string | null,
 
   useEffect(() => {
     if (!checkInTime) return;
-
-    // Handle HH:mm format OR ISO string
-    let start = 0;
-    if (checkInTime.includes(':') && !checkInTime.includes('T')) {
-      const now = new Date();
-      const [hours, minutes] = checkInTime.split(':');
-      now.setHours(parseInt(hours, 10), parseInt(minutes, 10), 0, 0);
-      start = now.getTime();
-    } else {
-      start = new Date(checkInTime).getTime();
-    }
-    
     if (checkOutTime) {
-      let end = 0;
-      if (checkOutTime.includes(':') && !checkOutTime.includes('T')) {
-        const now = new Date();
-        const [hours, minutes] = checkOutTime.split(':');
-        now.setHours(parseInt(hours, 10), parseInt(minutes, 10), 0, 0);
-        end = now.getTime();
-      } else {
-        end = new Date(checkOutTime).getTime();
-      }
-      
-      let diff = end - start;
-      if (diff < 0) {
-        // Assume overnight shift (add 24 hours to end time)
-        diff += 24 * 60 * 60 * 1000;
-      }
-      
-      setElapsed(diff);
+      setElapsed(getAttendanceElapsedMilliseconds(checkInTime, checkOutTime));
       return;
     }
 
-    // Live counting
     const updateTimer = () => {
-      const now = new Date().getTime();
-      setElapsed(Math.max(0, now - start));
+      setElapsed(getAttendanceElapsedMilliseconds(checkInTime));
     };
     
     updateTimer();
@@ -115,18 +105,35 @@ const WorkTimer = ({ checkInTime, checkOutTime }: { checkInTime?: string | null,
 };
 
 export function AttendanceWidget() {
-  const { employees, attendanceEntries, setAttendanceEntries, trackingEntries, setTrackingEntries, isLoading } = useMasterData();
+  const { employees, attendanceEntries, setAttendanceEntries, setTrackingEntries, isLoading } = useMasterData();
   const userId = sessionStorage.getItem("userId") || "";
   const employeeId = sessionStorage.getItem("employeeId") || "";
   
   const currentEmployee = useMemo(() => employees.find(e => e.id === userId), [employees, userId]);
-  
-  const today = format(new Date(), "yyyy-MM-dd");
-  
+  const [businessDate, setBusinessDate] = useState("");
+  const [activeShift, setActiveShift] = useState<ActiveAttendanceShiftResponse | null>(null);
+  const [isLifecycleLoading, setIsLifecycleLoading] = useState(true);
+  const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  const [trackingStatus, setTrackingStatus] = useState<TrackingStatus>({
+    active: false,
+    gpsAvailable: true,
+    reducedAccuracy: false,
+    offline: typeof navigator !== "undefined" ? !navigator.onLine : false,
+    synchronizing: false,
+    synchronizationFailed: false,
+    lastSuccessfulSyncAt: null,
+    pendingObservationCount: 0,
+    pendingPermanentRejections: 0,
+  });
+  const trackingProviderRef = useRef<AttendanceTrackingProvider>(
+    new AttendanceTrackingProvider((status) => setTrackingStatus(status))
+  );
+
   // Find today's latest attendance entry for this user
   const todayEntry = useMemo(() => {
+    if (!businessDate) return undefined;
     const todayEntries = attendanceEntries.filter(
-      entry => (entry.employeeCode === employeeId || entry.employeeCode === userId || entry.employeeName === currentEmployee?.fullName) && entry.date === today
+      entry => (entry.employeeCode === employeeId || entry.employeeCode === userId || entry.employeeName === currentEmployee?.fullName) && entry.date === businessDate
     );
     
     if (todayEntries.length === 0) return undefined;
@@ -137,18 +144,7 @@ export function AttendanceWidget() {
       const timeB = b.actualCheckIn || "";
       return timeB.localeCompare(timeA);
     })[0];
-  }, [attendanceEntries, employeeId, userId, currentEmployee, today]);
-
-  const todayTracking = useMemo(() => {
-    if (!employeeId) return undefined;
-    // We want the most recent check-in for today
-    const todays = trackingEntries.filter(e => 
-      (e.employeeId === employeeId || e.employeeName === currentEmployee?.fullName) && 
-      e.checkInTime && 
-      e.checkInTime.startsWith(today)
-    );
-    return todays.sort((a, b) => new Date(b.checkInTime).getTime() - new Date(a.checkInTime).getTime())[0];
-  }, [trackingEntries, employeeId, currentEmployee, today]);
+  }, [attendanceEntries, employeeId, userId, currentEmployee, businessDate]);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isRegularizationOpen, setIsRegularizationOpen] = useState(false);
@@ -220,8 +216,157 @@ export function AttendanceWidget() {
     return timeMs > Date.now();
   };
 
-  const isCheckedIn = !!todayEntry?.actualCheckIn;
-  const isCheckedOut = !!todayEntry?.actualCheckOut && !isTimeInFuture(todayEntry.actualCheckOut);
+  const isCheckedIn = !!activeShift?.active && !!activeShift.tracking;
+  const isCheckedOut = !isCheckedIn && !!todayEntry?.actualCheckOut && !isTimeInFuture(todayEntry.actualCheckOut);
+
+  const applyLifecycleState = useCallback((state: ActiveAttendanceShiftResponse) => {
+    setActiveShift(state);
+    setBusinessDate(state.businessDate);
+    const attendance = state.attendance;
+    const tracking = state.tracking;
+    const operation = state.operation;
+    if (attendance) {
+      setAttendanceEntries(previous => [
+        attendance,
+        ...previous.filter(entry => entry.id !== attendance.id),
+      ]);
+    }
+    if (tracking) {
+      setTrackingEntries(previous => [
+        tracking,
+        ...previous.filter(entry => entry.id !== tracking.id),
+      ]);
+    }
+    if (operation) {
+      setAttendanceEntries(previous => [
+        operation.attendance,
+        ...previous.filter(entry => entry.id !== operation.attendance.id),
+      ]);
+      setTrackingEntries(previous => [
+        operation.tracking,
+        ...previous.filter(entry => entry.id !== operation.tracking.id),
+      ]);
+      clearPendingAttendanceRequest(
+        sessionStorage,
+        userId,
+        operation.operation
+      );
+    }
+  }, [setAttendanceEntries, setTrackingEntries, userId]);
+
+  const fetchLifecycleState = useCallback(async (idempotencyKey?: string) => {
+    const query = idempotencyKey
+      ? `?idempotencyKey=${encodeURIComponent(idempotencyKey)}`
+      : "";
+    const response = await api.get<ActiveAttendanceShiftResponse>(
+      `/api/ops/attendance/active-shift/${query}`
+    );
+    return response.data;
+  }, []);
+
+  const applyLifecycleResponse = useCallback((
+    result: Pick<AttendanceLifecycleResponse, "attendance" | "tracking">,
+    operation: AttendanceLifecycleOperation,
+  ) => {
+    setAttendanceEntries(previous => [
+      result.attendance,
+      ...previous.filter(entry => entry.id !== result.attendance.id),
+    ]);
+    setTrackingEntries(previous => [
+      result.tracking,
+      ...previous.filter(entry => entry.id !== result.tracking.id),
+    ]);
+    setActiveShift(previous => ({
+      businessDate: previous?.businessDate || result.attendance.date,
+      businessTimezone: previous?.businessTimezone || "UTC",
+      active: operation === "check_in",
+      attendance: result.attendance,
+      tracking: result.tracking,
+      operation: null,
+    }));
+    clearPendingAttendanceRequest(sessionStorage, userId, operation);
+    setLifecycleError(null);
+    if (operation === "check_out") {
+      void trackingProviderRef.current.stop();
+    }
+  }, [setAttendanceEntries, setTrackingEntries, userId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setIsLifecycleLoading(true);
+    setLifecycleError(null);
+    const loadLifecycleState = async () => {
+      try {
+        const pendingCheckIn = readPendingAttendanceRequest(sessionStorage, userId, "check_in");
+        const pendingCheckOut = readPendingAttendanceRequest(sessionStorage, userId, "check_out");
+        const pending = pendingCheckOut || pendingCheckIn;
+        const state = await fetchLifecycleState(pending?.idempotencyKey);
+        if (cancelled) return;
+        applyLifecycleState(state);
+        if (!state.operation && state.active && pendingCheckIn) {
+          clearPendingAttendanceRequest(sessionStorage, userId, "check_in");
+        }
+        if (!state.operation && !state.active && pendingCheckOut) {
+          clearPendingAttendanceRequest(sessionStorage, userId, "check_out");
+        }
+      } catch (error) {
+        if (cancelled) return;
+        const message = getApiErrorMessage(
+          error,
+          "Could not verify the active attendance shift. Retry before checking in or out."
+        );
+        setLifecycleError(message);
+        toast.error(message);
+      } finally {
+        if (!cancelled) setIsLifecycleLoading(false);
+      }
+    };
+    void loadLifecycleState();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyLifecycleState, fetchLifecycleState, userId]);
+
+  useEffect(() => {
+    const provider = trackingProviderRef.current;
+    if (!activeShift?.active || !activeShift.tracking) {
+      void provider.stop();
+      return;
+    }
+    const organizationId = sessionStorage.getItem("organizationId") || "";
+    if (!userId || !organizationId) {
+      void provider.stop();
+      return;
+    }
+    let cancelled = false;
+    const startTracking = async () => {
+      try {
+        const response = await api.get("/api/ops/attendance/gps-policy/");
+        const policy = parseGpsPolicy(response.data);
+        if (cancelled) return;
+        await provider.start({
+          accountId: userId,
+          organizationId,
+          shiftId: activeShift.tracking!.id,
+        }, policy);
+      } catch (error) {
+        setTrackingStatus(previous => ({
+          ...previous,
+          active: false,
+          gpsAvailable: false,
+          message: error instanceof Error ? error.message : "Could not start attendance tracking.",
+        }));
+      }
+    };
+    void startTracking();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeShift?.active, activeShift?.tracking?.id, userId]);
+
+  useEffect(() => () => {
+    void trackingProviderRef.current.stop();
+  }, [userId]);
 
   useEffect(() => {
     if (!isModalOpen) {
@@ -236,7 +381,7 @@ export function AttendanceWidget() {
     return null;
   }
 
-  if (isLoading) {
+  if (isLoading || isLifecycleLoading) {
     return (
       <div className="bg-card/60 backdrop-blur-md border border-border/50 rounded-2xl p-6 flex flex-col md:flex-row items-center justify-between gap-4 animate-pulse">
         <div className="flex items-center gap-4">
@@ -421,21 +566,80 @@ export function AttendanceWidget() {
 
   const handleSubmit = async () => {
     if (isSubmitting) return;
-    if (!photoData) {
-      toast.error("Please capture a photo for proof.");
-      return;
-    }
-    if (!currentEmployee) {
-      toast.error("Your employee account could not be verified. Reload and try again.");
-      return;
-    }
-    if (mode === "checkOut" && !todayEntry) {
-      toast.error("No active attendance record was found. Refresh and try again.");
-      return;
-    }
-
     setIsSubmitting(true);
     try {
+      if (isLifecycleLoading || lifecycleError) {
+        toast.error(lifecycleError || "Attendance status is still being verified.");
+        return;
+      }
+      const operation: AttendanceLifecycleOperation =
+        mode === "checkIn" ? "check_in" : "check_out";
+      const endpoint = mode === "checkIn"
+        ? "/api/ops/attendance/check-in/"
+        : "/api/ops/attendance/check-out/";
+      const pending = readPendingAttendanceRequest(sessionStorage, userId, operation);
+      if (pending) {
+        const state = await fetchLifecycleState(pending.idempotencyKey);
+        applyLifecycleState(state);
+        if (state.operation) {
+          applyLifecycleResponse(state.operation, state.operation.operation);
+          closeAttendanceModal();
+          toast.success(mode === "checkIn" ? "Checked in successfully!" : "Checked out successfully!");
+          return;
+        }
+        if (mode === "checkIn" && state.active) {
+          clearPendingAttendanceRequest(sessionStorage, userId, operation);
+          closeAttendanceModal();
+          toast.success("An active attendance shift was recovered.");
+          return;
+        }
+        if (mode === "checkOut" && !state.active) {
+          clearPendingAttendanceRequest(sessionStorage, userId, operation);
+          setLifecycleError("No active attendance shift was found. Refresh and try again.");
+          toast.error("No active attendance shift was found. Refresh and try again.");
+          return;
+        }
+        const replay = (
+          await api.post<AttendanceLifecycleResponse>(endpoint, pending.payload)
+        ).data;
+        applyLifecycleResponse(replay, operation);
+        closeAttendanceModal();
+        toast.success(mode === "checkIn" ? "Checked in successfully!" : "Checked out successfully!");
+        return;
+      }
+
+      if (!currentEmployee) {
+        toast.error("Your employee account could not be verified. Reload and try again.");
+        return;
+      }
+      if (mode === "checkOut" && (!activeShift?.attendance || !activeShift.tracking)) {
+        toast.error("No active attendance shift was found. Refresh and try again.");
+        return;
+      }
+      if (mode === "checkOut") {
+        if (!navigator.onLine) {
+          toast.error("Check-Out requires reconnection. Pending tracking observations were preserved.");
+          setTrackingStatus(previous => ({
+            ...previous,
+            offline: true,
+            synchronizationFailed: true,
+            message: "Check-Out requires reconnection.",
+          }));
+          return;
+        }
+        trackingProviderRef.current.pause();
+        const synchronized = await trackingProviderRef.current.synchronize();
+        if (!synchronized) {
+          toast.error("Tracking observations could not be confirmed. Reconnect and retry Check-Out.");
+          await trackingProviderRef.current.resume();
+          return;
+        }
+      }
+      if (!photoData) {
+        toast.error("Please capture a photo for proof.");
+        return;
+      }
+
       const policy = gpsPolicy || await loadGpsPolicy();
       if (!policy) return;
 
@@ -481,133 +685,47 @@ export function AttendanceWidget() {
       }
       setPhotoData(proof);
 
-      const eventTime = new Date();
-      const timeString = format(eventTime, "HH:mm");
-      if (mode === "checkIn") {
-        const attendancePayload = {
-          employeeCode: employeeId,
-          designation: currentEmployee.designation || "Employee",
-          date: today,
-          scheduledShift: "09:00 - 18:00",
-          actualCheckIn: timeString,
-          actualCheckOut: null,
-          lateArrival: 0,
-          earlyExit: 0,
-          totalHoursWorked: 0,
-          status: "present",
-          checkInPhoto: proof,
-          ...gpsEventPayload(location, "checkIn"),
-        };
-        const savedAttendance = (
-          await api.post<AttendanceEntry>("/api/ops/attendance/", attendancePayload)
-        ).data;
-        setAttendanceEntries((previous) => [
-          savedAttendance,
-          ...previous.filter((entry) => entry.id !== savedAttendance.id),
-        ]);
-
-        const trackingPayload = {
-          employeeId,
-          employeeName: currentEmployee.fullName,
-          role: currentEmployee.designation || "Employee",
-          currentLocation: `${location.lat.toFixed(4)}, ${location.lng.toFixed(4)}`,
-          checkInTime: eventTime.toISOString(),
-          checkOutTime: null,
-          travelDistance: 0,
-          idleTime: 0,
-          planVsActual: 0,
-          purpose: "Daily Routine",
-          clientVisits: [],
-          plannedRouteSummary: [],
-          routePath: [],
-          vehicleType: "Bike",
-          reimbursementAmount: 0,
-          timeSpentOnSite: 0,
-          status: "online" as const,
-          date: today,
-          checkInPhoto: proof,
-          ...gpsEventPayload(location, "checkIn"),
-        };
-        try {
-          const savedTracking = (
-              await api.post<TrackingEntry>("/api/ops/tracking-entries/", trackingPayload)
-          ).data;
-          setTrackingEntries((previous) => [savedTracking, ...previous]);
-        } catch (error) {
-          closeAttendanceModal();
-          toast.error(
-            `Check-In was recorded, but tracking could not start: ${getApiErrorMessage(
-              error,
-              "contact your administrator"
-            )}`
-          );
-          return;
-        }
-
-        closeAttendanceModal();
-        toast.success("Checked in successfully!");
-        return;
-      }
-
-      const activeAttendance = todayEntry;
-      const calculateHours = (inTime: string, outTime: string) => {
-        const parseTime = (value: string) => {
-          const [timePart, modifier] = value.trim().split(/\s+/);
-          const [hourPart, minutePart] = timePart.split(":");
-          let hours = Number(hourPart);
-          if (modifier?.toUpperCase() === "PM" && hours < 12) hours += 12;
-          if (modifier?.toUpperCase() === "AM" && hours === 12) hours = 0;
-          const date = new Date();
-          date.setHours(hours, Number(minutePart), 0, 0);
-          return date;
-        };
-        const duration = parseTime(outTime).getTime() - parseTime(inTime).getTime();
-        return Math.max(0, Number((duration / 3_600_000).toFixed(2)));
-      };
-      const updatedAttendance = (
-        await api.patch<AttendanceEntry>(`/api/ops/attendance/${activeAttendance.id}/`, {
-          actualCheckOut: timeString,
-          checkOutPhoto: proof,
-          totalHoursWorked: calculateHours(activeAttendance.actualCheckIn || timeString, timeString),
-          ...gpsEventPayload(location, "checkOut"),
-        })
-      ).data;
-      setAttendanceEntries((previous) =>
-        previous.map((entry) => entry.id === updatedAttendance.id ? updatedAttendance : entry)
-      );
-
-      if (!todayTracking) {
-        closeAttendanceModal();
-        toast.error("Check-Out was recorded, but no tracking entry was available to complete. Contact your administrator.");
-        return;
-      }
-
-      try {
-        const savedTracking = (
-          await api.patch<TrackingEntry>(`/api/ops/tracking-entries/${todayTracking.id}/`, {
-            checkOutTime: eventTime.toISOString(),
-            status: "completed",
+      const idempotencyKey = crypto.randomUUID();
+      const requestPayload = mode === "checkIn"
+        ? {
+            idempotencyKey,
+            checkInPhoto: proof,
+            ...gpsEventPayload(location, "checkIn"),
+          }
+        : {
+            idempotencyKey,
             checkOutPhoto: proof,
             ...gpsEventPayload(location, "checkOut"),
-          })
-        ).data;
-        setTrackingEntries((previous) =>
-          previous.map((entry) => entry.id === todayTracking.id ? savedTracking : entry)
-        );
-      } catch (error) {
-        closeAttendanceModal();
-        toast.error(
-          `Check-Out was recorded, but tracking could not be completed: ${getApiErrorMessage(
-            error,
-            "contact your administrator"
-          )}`
-        );
-        return;
+          };
+      const pendingRequest: PendingAttendanceRequest = {
+        idempotencyKey,
+        payload: requestPayload,
+      };
+      try {
+        savePendingAttendanceRequest(sessionStorage, userId, operation, pendingRequest);
+      } catch {
+        throw new Error("This browser could not preserve safe retry data. Attendance was not submitted.");
       }
-
+      const result = (
+        await api.post<AttendanceLifecycleResponse>(endpoint, requestPayload)
+      ).data;
+      applyLifecycleResponse(result, operation);
       closeAttendanceModal();
-      toast.success("Checked out successfully!");
+      toast.success(mode === "checkIn" ? "Checked in successfully!" : "Checked out successfully!");
     } catch (error) {
+      if (mode === "checkOut" && activeShift?.active) {
+        trackingProviderRef.current.resume();
+      }
+      const responseStatus = (
+        error as { response?: { status?: number } }
+      )?.response?.status;
+      if (responseStatus && responseStatus >= 400 && responseStatus < 500 && responseStatus !== 409) {
+        clearPendingAttendanceRequest(
+          sessionStorage,
+          userId,
+          mode === "checkIn" ? "check_in" : "check_out"
+        );
+      }
       toast.error(getApiErrorMessage(error, "Attendance could not be submitted. Retry when ready."));
     } finally {
       setIsSubmitting(false);
@@ -635,43 +753,93 @@ export function AttendanceWidget() {
               )}
             </div>
             <p className="text-sm text-muted-foreground">
-              {isLoading 
+              {lifecycleError
+                ? lifecycleError
+                : isLoading || isLifecycleLoading
                 ? "Loading attendance status..." 
                 : isCheckedOut 
-                ? "Attendance completed for today." 
+                ? `Last shift checked out at ${todayEntry?.actualCheckOut}.`
                 : isCheckedIn 
-                  ? `Checked in at ${todayEntry?.actualCheckIn}. Ready to wrap up?` 
+                  ? `Checked in at ${formatLocalAttendanceTime(activeShift?.tracking?.checkInTime) || activeShift?.attendance?.actualCheckIn}. Ready to wrap up?`
                   : "Please check in to start your day."}
             </p>
-            {!isLoading && (isCheckedIn || isCheckedOut) && (
+            {!lifecycleError && isCheckedIn && (
               <WorkTimer 
-                checkInTime={todayEntry?.actualCheckIn} 
-                checkOutTime={todayEntry?.actualCheckOut} 
+                checkInTime={activeShift?.tracking?.checkInTime}
+                checkOutTime={null}
               />
+            )}
+            {isCheckedIn && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <Badge
+                  variant="secondary"
+                  className={trackingStatus.active
+                    ? "bg-emerald-50 text-emerald-700"
+                    : "bg-slate-100 text-slate-600"}
+                >
+                  {trackingStatus.active ? "Tracking active" : "Tracking paused"}
+                </Badge>
+                {trackingStatus.offline && <span>Offline</span>}
+                {!trackingStatus.gpsAvailable && <span>GPS unavailable</span>}
+                {trackingStatus.reducedAccuracy && <span>Reduced GPS accuracy</span>}
+                {trackingStatus.synchronizing && <span>Synchronizing</span>}
+                {trackingStatus.synchronizationFailed && <span>Synchronization failed</span>}
+                {trackingStatus.pendingObservationCount > 0 && (
+                  <span>{trackingStatus.pendingObservationCount} pending observations</span>
+                )}
+                {trackingStatus.pendingPermanentRejections > 0 && (
+                  <span>{trackingStatus.pendingPermanentRejections} rejected/expired</span>
+                )}
+                {trackingStatus.lastSuccessfulSyncAt && (
+                  <span>
+                    Last sync {new Date(trackingStatus.lastSuccessfulSyncAt).toLocaleTimeString()}
+                  </span>
+                )}
+                {(trackingStatus.offline || trackingStatus.synchronizationFailed) && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2"
+                    onClick={() => void trackingProviderRef.current.synchronize()}
+                  >
+                    Retry
+                  </Button>
+                )}
+              </div>
+            )}
+            {isCheckedIn && (
+              <p className="mt-2 text-[11px] text-muted-foreground">
+                Location is collected only during active attendance. Browser suspension may interrupt tracking.
+              </p>
             )}
           </div>
         </div>
 
         <div className="flex flex-col sm:flex-row items-center gap-3 w-full md:w-auto mt-4 md:mt-0">
-          {isLoading ? (
+          {isLoading || isLifecycleLoading ? (
             <div className="w-full sm:w-28 h-10 rounded-xl bg-muted animate-pulse"></div>
           ) : (
             <>
               {!isCheckedIn && (
-                <Button onClick={openCheckInModal} className="w-full sm:w-auto bg-primary text-primary-foreground">
+                <Button
+                  onClick={openCheckInModal}
+                  disabled={!!lifecycleError}
+                  className="w-full sm:w-auto bg-primary text-primary-foreground"
+                >
                   <Camera className="w-4 h-4 mr-2 shrink-0" />
                   <span className="whitespace-nowrap">Check In</span>
                 </Button>
               )}
-              {isCheckedIn && !isCheckedOut && (
-                <Button onClick={openCheckOutModal} variant="outline" className="w-full sm:w-auto border-primary text-primary hover:bg-primary/5">
+              {isCheckedIn && (
+                <Button
+                  onClick={openCheckOutModal}
+                  disabled={!!lifecycleError}
+                  variant="outline"
+                  className="w-full sm:w-auto border-primary text-primary hover:bg-primary/5"
+                >
                   <Camera className="w-4 h-4 mr-2 shrink-0" />
                   <span className="whitespace-nowrap">Check Out</span>
-                </Button>
-              )}
-              {isCheckedOut && (
-                <Button size="lg" variant="outline" disabled className="w-full sm:w-auto">
-                  Completed
                 </Button>
               )}
             </>

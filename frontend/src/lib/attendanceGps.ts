@@ -5,6 +5,13 @@ export interface GpsPolicy {
   preferred_accuracy_meters: number;
   max_accuracy_meters: number | null;
   future_clock_skew_tolerance_ms: number;
+  movement_threshold_meters?: number;
+  minimum_movement_interval_seconds?: number;
+  heartbeat_target_seconds?: number;
+  maximum_tracking_gap_seconds?: number;
+  stale_after_seconds?: number;
+  maximum_observation_delay_hours?: number;
+  reliable_route_accuracy_max_meters?: number;
 }
 
 export interface GpsLocation {

@@ -68,6 +68,17 @@ def get_gps_policy():
         raise ValueError("Preferred GPS accuracy cannot exceed the maximum accepted accuracy.")
     if not isinstance(policy["high_accuracy"], bool):
         raise ValueError("ATTENDANCE_GPS_POLICY.high_accuracy must be a boolean.")
+    from .tracking_quality import get_route_quality_policy
+    route_policy = get_route_quality_policy()
+    policy.update({
+        "movement_threshold_meters": route_policy["movement_threshold_meters"],
+        "minimum_movement_interval_seconds": route_policy["minimum_movement_interval_seconds"],
+        "heartbeat_target_seconds": route_policy["heartbeat_target_seconds"],
+        "maximum_tracking_gap_seconds": route_policy["maximum_tracking_gap_seconds"],
+        "stale_after_seconds": route_policy["stale_after_seconds"],
+        "maximum_observation_delay_hours": route_policy["maximum_observation_delay_hours"],
+        "reliable_route_accuracy_max_meters": route_policy["max_accuracy_meters"],
+    })
     return policy
 
 
