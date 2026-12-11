@@ -5,7 +5,6 @@ import { BottomNavigation } from "@/components/layout/BottomNavigation";
 import { KPICards } from "@/components/layout/KPICards";
 import { MasterDataProvider } from "@/contexts/MasterDataContext";
 import { useAuth } from "@/contexts/AuthContext";
-import { FeatureUnavailable } from "@/components/shared/FeatureUnavailable";
 // AnimatePresence & motion are already in a separate 'motion' chunk — safe to import eagerly
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -24,15 +23,20 @@ import { motion, AnimatePresence } from "framer-motion";
 // Admin tabs
 const AdminDashboard = lazy(() =>
   import("@/components/admin/AdminDashboard").then(m => ({ default: m.AdminDashboard })));
+const AdminOrdersTab = lazy(() =>
+  import("@/components/admin/AdminOrdersTab").then(m => ({ default: m.AdminOrdersTab })));
 
 // Employee tabs
 const EmployeeDashboard = lazy(() =>
   import("@/components/employee/EmployeeDashboard").then(m => ({ default: m.EmployeeDashboard })));
+const EmployeeProductBooking = lazy(() =>
+  import("@/components/employee/EmployeeProductBooking").then(m => ({ default: m.EmployeeProductBooking })));
 
 // Regional Manager tabs
 const RMDashboard = lazy(() => import("@/components/regional-manager/RMDashboard"));
 const RMTeamManagement = lazy(() => import("@/components/regional-manager/RMTeamManagement"));
 const RMTerritory = lazy(() => import("@/components/regional-manager/RMTerritory"));
+const RMDistributors = lazy(() => import("@/components/regional-manager/RMDistributors"));
 
 // Tracking tabs (heavy — Leaflet maps, realtime data)
 const AdminLiveTracking = lazy(() =>
@@ -69,6 +73,10 @@ const DailyTrackingTab = lazy(() =>
   import("@/components/tabs/DailyTrackingTab").then(m => ({ default: m.DailyTrackingTab })));
 const MeetingsTab = lazy(() =>
   import("@/components/tabs/MeetingsTab").then(m => ({ default: m.MeetingsTab })));
+const VendorPortalTab = lazy(() => import("@/components/tabs/VendorPortalTab"));
+const InventoryManagementTab = lazy(() => import("@/components/tabs/InventoryManagementTab"));
+const SalesExecutiveTab = lazy(() =>
+  import("@/components/tabs/SalesExecutiveTab").then(m => ({ default: m.SalesExecutiveTab })));
 const OrganizationsTab = lazy(() =>
   import("@/components/tabs/OrganizationsTab").then(m => ({ default: m.OrganizationsTab })));
 const ReportsTab = lazy(() =>
@@ -160,14 +168,19 @@ const Index = () => {
       case "rm-territory":
         return <RMTerritory />;
       case "rm-distributors":
-        return <FeatureUnavailable feature="CRM" />;
+        return <RMDistributors />;
       case "team-management":
         return <MasterSetupTab isTeamManagementView={true} defaultMaster="employees" />;
       case "sales-executive":
       case "territory-management":
       case "distributor-monitoring":
       case "sales-monitoring":
-        return <FeatureUnavailable feature="CRM" />;
+        const subTabMap: Record<string, string> = {
+          "territory-management": "territory-setup",
+          "distributor-monitoring": "distributor-linkage",
+          "sales-monitoring": "targets-performance",
+        };
+        return <SalesExecutiveTab defaultSubTab={subTabMap[activeTab]} key={activeTab} />;
       // FIX: Matches the ID in TopNavigation
       case "admin-dashboard":
         return <AdminDashboard />;
@@ -178,13 +191,13 @@ const Index = () => {
       case "employee-dashboard":
         return <EmployeeDashboard />;
       case "product-booking":
-        return <FeatureUnavailable feature="Product catalog" />;
+        return <EmployeeProductBooking />;
       case "admin-orders":
-        return <FeatureUnavailable feature="Inventory orders" />;
+        return <AdminOrdersTab />;
       case "inventory-management":
-        return <FeatureUnavailable feature="Inventory" />;
+        return <InventoryManagementTab />;
       case "vendor-portal":
-        return <FeatureUnavailable feature="Vendor inventory" />;
+        return <VendorPortalTab />;
       case "my-daily-tracking":
         return <DailyTrackingTab viewMode="self" />;
       case "team-daily-tracking":

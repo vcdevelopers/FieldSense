@@ -41,6 +41,7 @@ export function EmployeeProductBooking() {
   
   // existing fields
   const userId = sessionStorage.getItem("userId") || "EMP-Unknown";
+  const userName = sessionStorage.getItem("userName") || "Employee";
 
   const filteredProducts = activeProducts.filter(p => {
     const matchesSearch = p.name.toLowerCase().includes(searchQuery.toLowerCase()) || p.brand.toLowerCase().includes(searchQuery.toLowerCase());
@@ -52,7 +53,11 @@ export function EmployeeProductBooking() {
     if (!silent) setOrdersLoading(true);
     try {
       const res = await fetch(`${API}/api/inventory/orders/?employeeId=${userId}`, {
-        credentials: "include"
+        headers: {
+          'X-User-Id': sessionStorage.getItem("userId") || "",
+          'X-User-Role': sessionStorage.getItem("userRole") || "",
+          'X-Organization-Id': sessionStorage.getItem("organizationId") || ""
+        }
       });
       if (res.ok) {
         const data = await res.json();
@@ -75,7 +80,11 @@ export function EmployeeProductBooking() {
         let url = `${API}/api/inventory/stock-levels/?productId=${selectedProduct.id}`;
         
         const res = await fetch(url, {
-          credentials: "include"
+          headers: {
+            'X-User-Id': sessionStorage.getItem("userId") || "",
+            'X-User-Role': sessionStorage.getItem("userRole") || "",
+            'X-Organization-Id': sessionStorage.getItem("organizationId") || ""
+          }
         });
         if (res.ok) {
           const data = await res.json();
@@ -122,6 +131,9 @@ export function EmployeeProductBooking() {
     
     const headers = {
       'Content-Type': 'application/json',
+      'X-User-Id': sessionStorage.getItem("userId") || "",
+      'X-User-Role': sessionStorage.getItem("userRole") || "",
+      'X-Organization-Id': sessionStorage.getItem("organizationId") || ""
     };
 
     try {
@@ -129,6 +141,7 @@ export function EmployeeProductBooking() {
         method: 'POST',
         headers: headers,
         body: JSON.stringify({
+          employeeId: userId,
           productId: selectedProduct.id,
           quantity: safeQuantity,
           totalPrice: totalPrice,
@@ -142,6 +155,20 @@ export function EmployeeProductBooking() {
         const errorData = await orderRes.json().catch(() => null);
         throw new Error(errorData?.detail || "Failed to create order");
       }
+      const orderData = await orderRes.json();
+
+      await fetch(`${API}/api/ops/alerts/`, {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify({
+          type: "pending_approval",
+          message: `New Product Order from ${userName} for ${safeQuantity}x ${selectedProduct.name}`,
+          severity: "medium",
+          resolved: false,
+          relatedEntityId: orderData.id,
+          relatedEntityType: "order"
+        })
+      });
 
       setView('success');
     } catch (e: any) {
@@ -169,6 +196,9 @@ export function EmployeeProductBooking() {
     
     const headers = {
       'Content-Type': 'application/json',
+      'X-User-Id': sessionStorage.getItem("userId") || "",
+      'X-User-Role': sessionStorage.getItem("userRole") || "",
+      'X-Organization-Id': sessionStorage.getItem("organizationId") || ""
     };
 
     let hasErrors = false;
@@ -183,6 +213,7 @@ export function EmployeeProductBooking() {
           method: 'POST',
           headers: headers,
           body: JSON.stringify({
+            employeeId: userId,
             productId: item.product.id,
             quantity: item.quantity,
             totalPrice: totalPrice,
@@ -196,6 +227,20 @@ export function EmployeeProductBooking() {
           const errorData = await orderRes.json().catch(() => null);
           throw new Error(errorData?.detail || `Failed to create order for ${item.product.name}`);
         }
+        const orderData = await orderRes.json();
+
+        await fetch(`${API}/api/ops/alerts/`, {
+          method: 'POST',
+          headers: headers,
+          body: JSON.stringify({
+            type: "pending_approval",
+            message: `New Product Order from ${userName} for ${item.quantity}x ${item.product.name}`,
+            severity: "medium",
+            resolved: false,
+            relatedEntityId: orderData.id,
+            relatedEntityType: "order"
+          })
+        });
         
         successfulCount++;
       } catch (e: any) {

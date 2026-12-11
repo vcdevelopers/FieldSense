@@ -7,7 +7,6 @@ import {
   Store, BadgeCheck, Pen, Upload, Eye, EyeOff, Download, File, Navigation
 } from "lucide-react";
 import { SignaturePad } from "@/components/ui/SignaturePad";
-import { FeatureUnavailable } from "@/components/shared/FeatureUnavailable";
 import { DataTable, Column } from "@/components/ui/DataTable";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { GlassModal } from "@/components/ui/GlassModal";
@@ -243,6 +242,7 @@ export function MasterSetupTab({ defaultMaster = "employees", isTeamManagementVi
     departments, setDepartments,
     statusMaster, setStatusMaster,
     distributors, setDistributors,
+    loadCrmData,
     rolePermissions, setRolePermissions,
     reportingManagers, setReportingManagers,
     sites, setSites,
@@ -471,6 +471,12 @@ export function MasterSetupTab({ defaultMaster = "employees", isTeamManagementVi
   const [isSavingGrid, setIsSavingGrid] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [showSuccessAnimation, setShowSuccessAnimation] = useState(false);
+
+  useEffect(() => {
+    if (activeMaster === "distributors") {
+      loadCrmData();
+    }
+  }, [activeMaster, loadCrmData]);
 
   // Effect to populate grid when role is selected
   useEffect(() => {
@@ -2264,7 +2270,32 @@ export function MasterSetupTab({ defaultMaster = "employees", isTeamManagementVi
 
         {/* DISTRIBUTORS */}
         {activeMaster === "distributors" && (
-          <FeatureUnavailable feature="Distributor management" />
+          <>
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-2xl font-display font-bold">Distributor Master</h2>
+                <p className="text-muted-foreground">
+                  Manage distributors, their licenses, infrastructure, and retailer network
+                </p>
+              </div>
+              {canCreate && (
+                <Button onClick={handleDistributorCreate} className="gap-2">
+                  <Plus className="w-4 h-4" />
+                  Add Distributor
+                </Button>
+              )}
+            </div>
+
+            <DataTable
+              data={distributors}
+              columns={distributorColumns}
+              onView={handleDistributorView}
+              onEdit={canEdit ? handleDistributorEdit : undefined}
+              onDelete={canDelete ? handleDistributorDelete : undefined}
+              showExport={canExport}
+              searchPlaceholder="Search distributors..."
+            />
+          </>
         )}
 
         {/* SITES */}

@@ -131,7 +131,7 @@ export const ReportsTab = () => {
   const logoSrc = useTransparentLogo();
   const { user } = useAuth();
   const { employees, territories, distributors, roles, rolePermissions } = useMasterData();
-  const [selectedModule, setSelectedModule] = useState<ReportModule>("employee-portal");
+  const [selectedModule, setSelectedModule] = useState<ReportModule>("sales-executive");
   const today = new Date();
   const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
   const formatDate = (date: Date) => date.toISOString().split('T')[0];
@@ -590,7 +590,7 @@ export const ReportsTab = () => {
 
       {/* Module Selection */}
       <div className="grid grid-cols-1 md:grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
-        {reportModules.filter(module => !["sales-executive", "inventory"].includes(module.module)).map((module) => {
+        {reportModules.map((module) => {
           const colorClasses = getColorClasses(module.color);
           const isSelected = selectedModule === module.module;
           return (
