@@ -140,11 +140,9 @@ export function SalesExecutiveTab({ defaultSubTab }: { defaultSubTab?: string })
   const isGlobalAdmin = sessionStorage.getItem("isGlobalAdmin") === "true";
   const isAdmin = rawRole.toLowerCase() === "admin" || isGlobalAdmin;
 
-  const orgId = sessionStorage.getItem("organizationId");
-  const canManage = isAdmin && !!orgId && orgId !== "null" && orgId !== "undefined";
-  const canCreate = canManage;
-  const canEdit = canManage;
-  const canDelete = canManage;
+  const canCreate = isAdmin || salesPerm?.create;
+  const canEdit = isAdmin || salesPerm?.edit;
+  const canDelete = isAdmin || salesPerm?.delete;
   const canExport = !!(isAdmin || salesPerm?.export);
   // -----------------------
 
@@ -153,7 +151,9 @@ export function SalesExecutiveTab({ defaultSubTab }: { defaultSubTab?: string })
 
   // Sync distributor links with context
   useEffect(() => {
-    setLocalDistributorLinks(distributorLinks as any);
+    if (distributorLinks && distributorLinks.length > 0) {
+      setLocalDistributorLinks(distributorLinks as any);
+    }
   }, [distributorLinks]);
 
   // Search & Filter states
@@ -175,7 +175,7 @@ export function SalesExecutiveTab({ defaultSubTab }: { defaultSubTab?: string })
 
   // Helper functions
   const getSalesExecutiveName = (id: string): string => {
-    return salesExecutives.find((se) => se.employeeId === id || se.id === id)?.fullName || "Unassigned";
+    return salesExecutives.find((se) => se.id === id)?.fullName || "Unassigned";
   };
 
   const getTerritoryName = (id: string): string => {
@@ -685,7 +685,7 @@ export function SalesExecutiveTab({ defaultSubTab }: { defaultSubTab?: string })
               {salesExecutives
                 .filter((se) => se.status === "Active")
                 .map((se) => (
-                  <SelectItem key={se.id} value={se.employeeId}>
+                  <SelectItem key={se.id} value={se.id}>
                     {se.fullName} ({se.role})
                   </SelectItem>
                 ))}
@@ -987,7 +987,7 @@ export function SalesExecutiveTab({ defaultSubTab }: { defaultSubTab?: string })
               {salesExecutives
                 .filter((se) => se.status === "Active")
                 .map((se) => (
-                  <SelectItem key={se.id} value={se.employeeId}>
+                  <SelectItem key={se.id} value={se.id}>
                     {se.fullName}
                   </SelectItem>
                 ))}
@@ -1286,6 +1286,9 @@ export function SalesExecutiveTab({ defaultSubTab }: { defaultSubTab?: string })
 
     const getHeaders = () => ({
     "Content-Type": "application/json",
+    "X-User-Id": sessionStorage.getItem("userId") || "",
+    "X-User-Role": sessionStorage.getItem("userRole") || "",
+    "X-Organization-Id": sessionStorage.getItem("organizationId") || "",
   });
 
   const handleSave = async () => {
@@ -1305,9 +1308,8 @@ export function SalesExecutiveTab({ defaultSubTab }: { defaultSubTab?: string })
             } else {
               const err = await res.json();
               alert("Error: " + JSON.stringify(err));
-              return;
             }
-          } catch { alert("Network error."); return; }
+          } catch { alert("Network error."); }
         } else if (modalMode === "edit" && selectedItem) {
           try {
             const res = await fetch(`${BASE_CRM}/sales-executives/${selectedItem.id}/`, {
@@ -1321,9 +1323,8 @@ export function SalesExecutiveTab({ defaultSubTab }: { defaultSubTab?: string })
             } else {
               const err = await res.json();
               alert("Error: " + JSON.stringify(err));
-              return;
             }
-          } catch { alert("Network error."); return; }
+          } catch { alert("Network error."); }
         }
         break;
       case "territory-setup":
@@ -1340,9 +1341,8 @@ export function SalesExecutiveTab({ defaultSubTab }: { defaultSubTab?: string })
             } else {
               const err = await res.json();
               alert("Error: " + JSON.stringify(err));
-              return;
             }
-          } catch { alert("Network error."); return; }
+          } catch { alert("Network error."); }
         } else if (modalMode === "edit" && selectedItem) {
           try {
             const res = await fetch(`${BASE_CRM}/territories/${selectedItem.id}/`, {
@@ -1356,9 +1356,8 @@ export function SalesExecutiveTab({ defaultSubTab }: { defaultSubTab?: string })
             } else {
               const err = await res.json();
               alert("Error: " + JSON.stringify(err));
-              return;
             }
-          } catch { alert("Network error."); return; }
+          } catch { alert("Network error."); }
         }
         break;
       case "targets-performance":
@@ -1375,9 +1374,8 @@ export function SalesExecutiveTab({ defaultSubTab }: { defaultSubTab?: string })
             } else {
               const err = await res.json();
               alert("Error: " + JSON.stringify(err));
-              return;
             }
-          } catch { alert("Network error."); return; }
+          } catch { alert("Network error."); }
         } else if (modalMode === "edit" && selectedItem) {
           try {
             const res = await fetch(`${BASE_CRM}/sales-targets/${selectedItem.id}/`, {
@@ -1391,9 +1389,8 @@ export function SalesExecutiveTab({ defaultSubTab }: { defaultSubTab?: string })
             } else {
               const err = await res.json();
               alert("Error: " + JSON.stringify(err));
-              return;
             }
-          } catch { alert("Network error."); return; }
+          } catch { alert("Network error."); }
         }
         break;
     }

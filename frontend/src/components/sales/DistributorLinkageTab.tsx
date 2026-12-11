@@ -123,7 +123,6 @@ interface Territory {
 }
 
 interface SalesExecutive {
-  employeeId: string;
   id: string;
   fullName: string;
 }
@@ -362,9 +361,8 @@ export function DistributorLinkageTab({
         } else {
           const err = await res.json();
           alert("Error: " + JSON.stringify(err));
-          return;
         }
-      } catch { alert("Network error."); return; }
+      } catch { alert("Network error."); }
     } else if (modalMode === "edit" && selectedItem) {
       const updatedItem = {
         ...selectedItem,
@@ -394,9 +392,8 @@ export function DistributorLinkageTab({
         } else {
           const err = await res.json();
           alert("Error: " + JSON.stringify(err));
-          return;
         }
-      } catch { alert("Network error."); return; }
+      } catch { alert("Network error."); }
     }
     closeModal();
   };
@@ -905,11 +902,11 @@ export function DistributorLinkageTab({
                         <div
                           key={se.id}
                           className="flex items-center space-x-2 p-2 hover:bg-muted rounded cursor-pointer"
-                          onClick={() => toggleSalesExecutive(se.employeeId)}
+                          onClick={() => toggleSalesExecutive(se.id)}
                         >
                           <Checkbox
-                            checked={formData.assignedSalesExecutiveIds?.includes(se.employeeId) || false}
-                            onCheckedChange={() => toggleSalesExecutive(se.employeeId)}
+                            checked={formData.assignedSalesExecutiveIds?.includes(se.id) || false}
+                            onCheckedChange={() => toggleSalesExecutive(se.id)}
                           />
                           <span className="text-sm">{se.fullName}</span>
                         </div>

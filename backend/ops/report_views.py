@@ -1,11 +1,9 @@
 from rest_framework.views import APIView
-from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from django.db.models import Avg, Count, Min, Sum
 import math
 from core.authentication import EmployeeSessionAuthentication
 from core.authorization import get_authorized_employee_queryset, resolve_auth_context
-from core.feature_availability import feature_temporarily_unavailable
 from core.permissions import IsAuthenticatedPrincipal, IsEmployeePrincipal
 from .ownership import scope_alerts, scope_employee, scope_organization
 from .tracking_quality import is_tracking_location_stale
@@ -27,21 +25,11 @@ def haversine(lat1, lon1, lat2, lon2):
 from core.models import Document
 from ops.models import EmployeeTask, AttendanceEntry, TrackingEntry, GeoFenceAlert, Alert, LeaveBalance, PerformanceMetric, Meeting
 from crm.models import Territory, SalesTarget, Distributor
-from crm.ownership import scoped_crm
 from inventory.models import Product
-from inventory.access import inventory_manager
 
 class ReportAPIView(APIView):
     authentication_classes = [EmployeeSessionAuthentication]
     permission_classes = [IsAuthenticatedPrincipal, IsEmployeePrincipal]
-
-    def dispatch(self, request, *args, **kwargs):
-        if request.method == "GET":
-            module = request.GET.get("module", "sales-executive")
-            if module in ("sales-executive", "inventory"):
-                feature = "CRM" if module == "sales-executive" else "Inventory"
-                return feature_temporarily_unavailable(request, feature)
-        return super().dispatch(request, *args, **kwargs)
 
     def get(self, request):
         module = request.query_params.get('module', 'sales-executive')
@@ -61,9 +49,9 @@ class ReportAPIView(APIView):
         data = []
         
         if module == 'sales-executive':
-            qs = scoped_crm(ctx, SalesTarget.objects.all())
+            qs = SalesTarget.objects.all()
             if emp_id and emp_id != 'all':
-                qs = qs.filter(employee_id=emp_id)
+                qs = qs.filter(employeeId=emp_id)
             
             total_visits = scoped(EmployeeTask).filter(taskType__icontains='visit').count()
             agg = qs.aggregate(total_target=Sum('targetValue'), total_achieved=Sum('achievementValue'))
@@ -71,7 +59,7 @@ class ReportAPIView(APIView):
             total_achieved = agg['total_achieved'] or 0
             avg_achievement = (total_achieved / total_target * 100) if total_target > 0 else 0
             
-            distributors_count = scoped_crm(ctx, Distributor.objects.all()).filter(activeStatus=True).count()
+            distributors_count = Distributor.objects.filter(activeStatus=True).count()
             
             summary = [
                 {"label": "Total Visits", "value": str(int(total_visits)), "trend": "", "icon": "Activity"},
@@ -86,11 +74,11 @@ class ReportAPIView(APIView):
             
             # Aggregate targets per employee in one query
             targets_by_emp = {
-                row['employee_id']: row
-                for row in qs.filter(employee_id__in=emp_ids_list).values('employee_id').annotate(
+                row['employeeId']: row
+                for row in qs.filter(employeeId__in=emp_ids_list).values('employeeId').annotate(
                     total_target=Sum('targetValue'),
                     total_achieved=Sum('achievementValue'),
-                    first_territory=Min('sales_territory_id')
+                    first_territory=Min('territoryId')
                 )
             }
             
@@ -104,7 +92,7 @@ class ReportAPIView(APIView):
             
             # Prefetch territory names
             all_territory_ids = [v.get('first_territory') for v in targets_by_emp.values() if v.get('first_territory')]
-            territory_map = {t.id: t.name for t in scoped_crm(ctx, Territory.objects.filter(id__in=all_territory_ids))}
+            territory_map = {t.id: t.name for t in Territory.objects.filter(id__in=all_territory_ids)}
 
             for emp in emps:
                 emp_agg = targets_by_emp.get(emp.id, {})
@@ -155,8 +143,6 @@ class ReportAPIView(APIView):
                 })
 
         elif module == 'inventory':
-            if not inventory_manager(ctx):
-                raise PermissionDenied("Inventory reporting requires inventory administration permission.")
             qs = scope_organization(ctx, Product.objects.all())
             total_value = qs.aggregate(Sum('sellingPrice'))['sellingPrice__sum'] or 0
             

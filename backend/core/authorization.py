@@ -109,8 +109,6 @@ def get_authorized_employee_queryset(ctx: AuthScopeContext) -> QuerySet[Employee
         admin_site_ids.append(req_emp.siteId_id)
 
     if ctx.role_code == "ADMIN":
-        if admin_site_ids:
-            return qs.filter(Q(siteId_id__in=admin_site_ids) | Q(id=ctx.user_id))
         return qs
 
     if ctx.role_code in ("SR_MGR", "HEAD"):

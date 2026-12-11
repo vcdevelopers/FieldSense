@@ -4,6 +4,7 @@ from rest_framework.test import APITestCase
 
 from core.authentication import SESSION_AUTH_KEY
 from core.models import Employee, Organization, Role
+from crm.models import Lead
 
 
 class Phase2A5SecurityTests(APITestCase):
@@ -84,6 +85,21 @@ class Phase2A5SecurityTests(APITestCase):
             with self.subTest(path=path):
                 response = self.client.get(path)
                 self.assertIn(response.status_code, (401, 403))
+
+    def test_authenticated_employee_can_read_crm_and_inventory_apis(self):
+        Lead.objects.create(name="Legacy lead", company="Legacy Co", source="test")
+        self.login(self.employee_a)
+
+        crm_response = self.client.get("/api/crm/leads/")
+        inventory_response = self.client.get("/api/inventory/products/")
+        sales_report_response = self.client.get("/api/ops/reports/?module=sales-executive")
+        inventory_report_response = self.client.get("/api/ops/reports/?module=inventory")
+
+        self.assertEqual(crm_response.status_code, 200)
+        self.assertEqual(crm_response.json()[0]["name"], "Legacy lead")
+        self.assertEqual(inventory_response.status_code, 200)
+        self.assertEqual(sales_report_response.status_code, 200)
+        self.assertEqual(inventory_report_response.status_code, 200)
 
     def test_public_csrf_login_and_registration_contract(self):
         self.assertEqual(self.client.get("/api/auth/csrf/").status_code, 200)

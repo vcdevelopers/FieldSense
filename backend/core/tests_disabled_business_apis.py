@@ -1,33 +1,22 @@
 from django.test import SimpleTestCase
 
 
-class DisabledBusinessApiTests(SimpleTestCase):
-    def test_crm_and_inventory_endpoints_are_explicitly_unavailable(self):
-        routes = (
-            ("/api/crm/leads/", "CRM"),
-            ("/api/inventory/orders/", "Inventory"),
-        )
+class BusinessApiAvailabilityTests(SimpleTestCase):
+    def test_crm_and_inventory_endpoints_are_registered_and_require_authentication(self):
+        routes = ("/api/crm/leads/", "/api/inventory/orders/")
 
-        for route, feature in routes:
+        for route in routes:
             with self.subTest(route=route):
                 response = self.client.get(route)
+                self.assertIn(response.status_code, (401, 403))
 
-                self.assertEqual(response.status_code, 503)
-                self.assertEqual(
-                    response.json(),
-                    {
-                        "detail": f"{feature} is temporarily unavailable pending a separate review.",
-                        "code": "feature_temporarily_unavailable",
-                    },
-                )
-
-    def test_disabled_business_endpoints_do_not_accept_writes(self):
+    def test_anonymous_writes_to_business_endpoints_require_authentication(self):
         for route in ("/api/crm/leads/", "/api/inventory/orders/"):
             with self.subTest(route=route):
                 response = self.client.post(route, data={}, content_type="application/json")
-                self.assertEqual(response.status_code, 503)
+                self.assertIn(response.status_code, (401, 403))
 
-    def test_crm_and_inventory_reports_are_unavailable(self):
+    def test_crm_and_inventory_reports_require_authentication(self):
         routes = (
             "/api/ops/reports/?module=sales-executive",
             "/api/ops/reports/?module=inventory",
@@ -36,5 +25,4 @@ class DisabledBusinessApiTests(SimpleTestCase):
         for route in routes:
             with self.subTest(route=route):
                 response = self.client.get(route)
-                self.assertEqual(response.status_code, 503)
-                self.assertEqual(response.json()["code"], "feature_temporarily_unavailable")
+                self.assertIn(response.status_code, (401, 403))
