@@ -477,13 +477,18 @@ class Phase2A3AuthorizationAndIsolationTests(APITestCase):
 
     # 4. Cross-organization isolation (even with colliding employeeId EMP0001)
     def test_cross_organization_isolation_with_colliding_employee_code(self):
+        self.admin_a.accessibleSites.add(self.site_a)
         client, csrf = self._login_client(self.admin_a.email)
 
-        # Admin A sees Org A employees only, NOT Bob Org B (EMP0001)
+        # Organization admins see all employees in their organization, even when
+        # assigned to a site, but never employees from another organization.
         emp_resp = client.get("/api/employees/")
         self.assertEqual(emp_resp.status_code, 200)
         emails = {r["email"] for r in emp_resp.json()}
         self.assertIn(self.emp_a1.email, emails)
+        self.assertIn(self.emp_a2.email, emails)
+        self.assertIn(self.mgr_a.email, emails)
+        self.assertIn(self.admin_a.email, emails)
         self.assertNotIn(self.emp_b1.email, emails)
 
         # Admin A sees att_a1 (EMP0001 / Alice Org A) but NOT att_b1 (EMP0001 / Bob Org B)
