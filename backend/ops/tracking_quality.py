@@ -10,11 +10,11 @@ DEFAULT_ROUTE_QUALITY_POLICY = {
     "max_accuracy_meters": 100.0,
     "movement_threshold_meters": 25.0,
     "minimum_movement_interval_seconds": 10.0,
-    "heartbeat_target_seconds": 60.0,
-    "maximum_tracking_gap_seconds": 300.0,
+    "heartbeat_target_seconds": 300.0,
+    "maximum_tracking_gap_seconds": 360.0,
     "maximum_plausible_speed_meters_per_second": 70.0,
     "maximum_observation_delay_hours": 24.0,
-    "stale_after_seconds": 120.0,
+    "stale_after_seconds": 360.0,
 }
 
 
@@ -73,6 +73,7 @@ def recalculate_tracking_metrics(tracking_entry):
     )
     anchor = None
     recorded_distance = 0.0
+    has_tracking_gap = False
     for point in points:
         point.distanceIncluded = False
         point.qualityStatus = "accepted"
@@ -91,6 +92,7 @@ def recalculate_tracking_metrics(tracking_entry):
             point.exclusionReason = "duplicate_timestamp"
             continue
         if interval > policy["maximum_tracking_gap_seconds"]:
+            has_tracking_gap = True
             point.exclusionReason = "tracking_gap"
             anchor = point
             continue
@@ -162,7 +164,11 @@ def recalculate_tracking_metrics(tracking_entry):
     tracking_entry.travelDistance = round(recorded_distance / 1000, 4)
     if tracking_entry.checkOutTime is not None:
         tracking_entry.trackingQualityStatus = (
-            "complete" if tracking_entry.acceptedPointCount >= 2 else "insufficient_quality"
+            "interrupted"
+            if has_tracking_gap
+            else "complete"
+            if tracking_entry.acceptedPointCount >= 2
+            else "insufficient_quality"
         )
     elif (
         tracking_entry.lastReliableLocationAcquiredAt is None

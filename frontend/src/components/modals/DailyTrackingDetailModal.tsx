@@ -33,6 +33,12 @@ interface JourneyObservation {
   exclusionReason: string | null;
 }
 
+interface TrackingGap {
+  from: string;
+  to: string;
+  durationSeconds: number;
+}
+
 interface AttendanceJourney {
   trackingId: string;
   trackingType: string;
@@ -62,6 +68,7 @@ interface AttendanceJourney {
   acceptedPointCount: number;
   excludedPointCount: number;
   routeSegments: JourneyPoint[][];
+  trackingGaps: TrackingGap[];
   observations: JourneyObservation[];
 }
 
@@ -567,6 +574,23 @@ export function DailyTrackingDetailModal({
                           <p className="text-sm text-amber-800">
                             The route is split into {journey.routeSegments.length} segments. No line is drawn across missing or unreliable GPS periods.
                           </p>
+                        )}
+                        {journey.trackingGaps.length > 0 && (
+                          <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+                            <p className="font-semibold">Location tracking gaps</p>
+                            <p className="mt-1">
+                              These intervals had no reliable location updates. The browser may have been closed or suspended, or location/device connectivity may have been unavailable; the exact cause and shutdown time cannot be verified.
+                            </p>
+                            <ul className="mt-2 space-y-1">
+                              {journey.trackingGaps.map((gap) => (
+                                <li key={`${gap.from}-${gap.to}`}>
+                                  {new Date(gap.from).toLocaleString()} to{" "}
+                                  {new Date(gap.to).toLocaleString()} (
+                                  {Math.round(gap.durationSeconds / 60)} min)
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
                         )}
                         {journey.routeSegments.length === 0 && journey.observations.length > 0 && (
                           <p className="text-sm text-amber-800">

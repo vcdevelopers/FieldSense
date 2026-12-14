@@ -612,6 +612,15 @@ export function AttendanceWidget() {
         toast.error("Your employee account could not be verified. Reload and try again.");
         return;
       }
+      if (
+        mode === "checkIn" &&
+        (!navigator.geolocation ||
+          typeof navigator.geolocation.watchPosition !== "function" ||
+          typeof navigator.geolocation.clearWatch !== "function")
+      ) {
+        toast.error("This browser cannot run continuous location tracking. Check-In is unavailable.");
+        return;
+      }
       if (mode === "checkOut" && (!activeShift?.attendance || !activeShift.tracking)) {
         toast.error("No active attendance shift was found. Refresh and try again.");
         return;
@@ -784,6 +793,9 @@ export function AttendanceWidget() {
                 {trackingStatus.reducedAccuracy && <span>Reduced GPS accuracy</span>}
                 {trackingStatus.synchronizing && <span>Synchronizing</span>}
                 {trackingStatus.synchronizationFailed && <span>Synchronization failed</span>}
+                {trackingStatus.message && (
+                  <span className="basis-full text-amber-700">{trackingStatus.message}</span>
+                )}
                 {trackingStatus.pendingObservationCount > 0 && (
                   <span>{trackingStatus.pendingObservationCount} pending observations</span>
                 )}
@@ -810,7 +822,7 @@ export function AttendanceWidget() {
             )}
             {isCheckedIn && (
               <p className="mt-2 text-[11px] text-muted-foreground">
-                Location is collected only during active attendance. Browser suspension may interrupt tracking.
+                Location is mandatory during an active shift and is sampled about every 5 minutes while this browser page is running. Closing or suspending the browser can create a tracking gap; tracking resumes when the app is reopened.
               </p>
             )}
           </div>

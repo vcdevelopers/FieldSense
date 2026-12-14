@@ -80,6 +80,43 @@ from .tracking_services import (
 )
 from .tracking_quality import is_tracking_location_stale
 
+def _apply_date_filters(queryset, query_params, default_start_date):
+    exact_date_value = query_params.get("date")
+    start_date_value = query_params.get("start_date")
+    end_date_value = query_params.get("end_date")
+
+    if not any((exact_date_value, start_date_value, end_date_value)):
+        return queryset.filter(date__gte=default_start_date)
+
+    parsed_dates = {}
+    for field, value in (
+        ("date", exact_date_value),
+        ("start_date", start_date_value),
+        ("end_date", end_date_value),
+    ):
+        if not value:
+            continue
+        try:
+            parsed_dates[field] = date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValidationError({field: "Date must use YYYY-MM-DD format."}) from exc
+
+    if (
+        parsed_dates.get("start_date")
+        and parsed_dates.get("end_date")
+        and parsed_dates["start_date"] > parsed_dates["end_date"]
+    ):
+        raise ValidationError({"end_date": "End date must be on or after start date."})
+
+    if "date" in parsed_dates:
+        queryset = queryset.filter(date=parsed_dates["date"])
+    if "start_date" in parsed_dates:
+        queryset = queryset.filter(date__gte=parsed_dates["start_date"])
+    if "end_date" in parsed_dates:
+        queryset = queryset.filter(date__lte=parsed_dates["end_date"])
+    return queryset
+
+
 class MeetingViewSet(SecuredOpsViewSet):
     queryset = Meeting.objects.all()
     serializer_class = MeetingSerializer
@@ -229,28 +266,11 @@ class TrackingEntryViewSet(SecuredOpsViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        # PERFORMANCE: Default to last 30 days unless specific dates are requested
-        date_filter = self.request.query_params.get('date')
-        start_date = self.request.query_params.get('start_date')
-        end_date = self.request.query_params.get('end_date')
-        if not start_date and not end_date and not date_filter:
-            thirty_days_ago = get_business_date() - timedelta(days=30)
-            queryset = queryset.filter(date__gte=thirty_days_ago)
-
-        if date_filter:
-            queryset = queryset.filter(date=date_filter)
-        if start_date:
-            try:
-                parsed_start_date = date.fromisoformat(start_date)
-            except ValueError as exc:
-                raise ValidationError({"start_date": "Date must use YYYY-MM-DD format."}) from exc
-            queryset = queryset.filter(date__gte=parsed_start_date)
-        if end_date:
-            try:
-                parsed_end_date = date.fromisoformat(end_date)
-            except ValueError as exc:
-                raise ValidationError({"end_date": "Date must use YYYY-MM-DD format."}) from exc
-            queryset = queryset.filter(date__lte=parsed_end_date)
+        queryset = _apply_date_filters(
+            queryset,
+            self.request.query_params,
+            get_business_date() - timedelta(days=30),
+        )
 
         employee_id = self.request.query_params.get('employeeId')
         if employee_id:
@@ -388,6 +408,21 @@ class TrackingEntryViewSet(SecuredOpsViewSet):
         if current_segment:
             route_segments.append(current_segment)
 
+        reliable_points = [
+            point
+            for point in points
+            if point.accuracyMeters <= reliable_max and point.qualityStatus == "accepted"
+        ]
+        tracking_gaps = []
+        for previous, following in zip(reliable_points, reliable_points[1:]):
+            duration_seconds = (following.acquiredAt - previous.acquiredAt).total_seconds()
+            if duration_seconds > policy["maximum_tracking_gap_seconds"]:
+                tracking_gaps.append({
+                    "from": previous.acquiredAt.isoformat(),
+                    "to": following.acquiredAt.isoformat(),
+                    "durationSeconds": int(duration_seconds),
+                })
+
         observations = [
             {
                 "clientPointId": str(point.clientPointId),
@@ -443,6 +478,7 @@ class TrackingEntryViewSet(SecuredOpsViewSet):
             "acceptedPointCount": tracking.acceptedPointCount,
             "excludedPointCount": tracking.excludedPointCount,
             "routeSegments": route_segments,
+            "trackingGaps": tracking_gaps,
             "observations": observations,
         })
 
@@ -980,20 +1016,18 @@ class AttendanceEntryViewSet(SecuredOpsViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        # PERFORMANCE: Default to last 30 days unless specific dates are requested
-        if not self.request.query_params.get('start_date') and not self.request.query_params.get('date'):
-            thirty_days_ago = get_business_date() - timedelta(days=30)
-            queryset = queryset.filter(date__gte=thirty_days_ago)
+        queryset = _apply_date_filters(
+            queryset,
+            self.request.query_params,
+            get_business_date() - timedelta(days=30),
+        )
 
         ctx = resolve_auth_context(self.request)
         queryset = scope_employee(ctx, queryset)
 
         employee_id = self.request.query_params.get('employeeId')
-        date = self.request.query_params.get('date')
         if employee_id:
             queryset = queryset.filter(Q(employee_id=employee_id) | Q(employeeCode=employee_id))
-        if date:
-            queryset = queryset.filter(date=date)
         return queryset
 
 class GeoFenceAlertViewSet(SecuredOpsViewSet):
