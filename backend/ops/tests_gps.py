@@ -97,9 +97,9 @@ class AttendanceGpsEnforcementTests(APITestCase):
             self.assertEqual(payload[key], value)
         self.assertEqual(payload["movement_threshold_meters"], 25.0)
         self.assertEqual(payload["minimum_movement_interval_seconds"], 10.0)
-        self.assertEqual(payload["heartbeat_target_seconds"], 60.0)
-        self.assertEqual(payload["maximum_tracking_gap_seconds"], 300.0)
-        self.assertEqual(payload["stale_after_seconds"], 120.0)
+        self.assertEqual(payload["heartbeat_target_seconds"], 300.0)
+        self.assertEqual(payload["maximum_tracking_gap_seconds"], 360.0)
+        self.assertEqual(payload["stale_after_seconds"], 360.0)
         self.assertEqual(payload["maximum_observation_delay_hours"], 24.0)
         self.assertEqual(payload["reliable_route_accuracy_max_meters"], 100.0)
 

@@ -10,11 +10,11 @@ DEFAULT_ROUTE_QUALITY_POLICY = {
     "max_accuracy_meters": 100.0,
     "movement_threshold_meters": 25.0,
     "minimum_movement_interval_seconds": 10.0,
-    "heartbeat_target_seconds": 60.0,
-    "maximum_tracking_gap_seconds": 300.0,
+    "heartbeat_target_seconds": 300.0,
+    "maximum_tracking_gap_seconds": 360.0,
     "maximum_plausible_speed_meters_per_second": 70.0,
     "maximum_observation_delay_hours": 24.0,
-    "stale_after_seconds": 120.0,
+    "stale_after_seconds": 360.0,
 }
 
 
@@ -72,7 +72,9 @@ def recalculate_tracking_metrics(tracking_entry):
         .order_by("acquiredAt", "clientPointId")
     )
     anchor = None
+    previous_reliable = None
     recorded_distance = 0.0
+    has_tracking_gap = False
     for point in points:
         point.distanceIncluded = False
         point.qualityStatus = "accepted"
@@ -80,7 +82,22 @@ def recalculate_tracking_metrics(tracking_entry):
         if point.accuracyMeters > policy["max_accuracy_meters"]:
             point.qualityStatus = "coarse"
             point.exclusionReason = "low_accuracy"
+            anchor = None
             continue
+
+        reliable_interval = (
+            (point.acquiredAt - previous_reliable.acquiredAt).total_seconds()
+            if previous_reliable is not None
+            else None
+        )
+        if reliable_interval is not None and reliable_interval > policy["maximum_tracking_gap_seconds"]:
+            has_tracking_gap = True
+            point.exclusionReason = "tracking_gap"
+            anchor = point
+            previous_reliable = point
+            continue
+        previous_reliable_before_point = previous_reliable
+        previous_reliable = point
 
         if anchor is None:
             anchor = point
@@ -91,7 +108,9 @@ def recalculate_tracking_metrics(tracking_entry):
             point.exclusionReason = "duplicate_timestamp"
             continue
         if interval > policy["maximum_tracking_gap_seconds"]:
-            point.exclusionReason = "tracking_gap"
+            # Reliable fixes arrived on time, but the distance anchor was held
+            # through stationary drift. Re-anchor without reporting a GPS gap.
+            point.exclusionReason = "stationary_anchor_reset"
             anchor = point
             continue
         if interval < policy["minimum_movement_interval_seconds"]:
@@ -105,6 +124,8 @@ def recalculate_tracking_metrics(tracking_entry):
         if distance / interval > policy["maximum_plausible_speed_meters_per_second"]:
             point.qualityStatus = "excluded"
             point.exclusionReason = "implausible_jump"
+            anchor = None
+            previous_reliable = previous_reliable_before_point
             continue
 
         point.distanceIncluded = True
@@ -125,6 +146,7 @@ def recalculate_tracking_metrics(tracking_entry):
             point
             for point in points
             if point.accuracyMeters <= policy["max_accuracy_meters"]
+            and point.qualityStatus == "accepted"
         ]
         latest_reliable = max(
             reliable,
@@ -162,7 +184,11 @@ def recalculate_tracking_metrics(tracking_entry):
     tracking_entry.travelDistance = round(recorded_distance / 1000, 4)
     if tracking_entry.checkOutTime is not None:
         tracking_entry.trackingQualityStatus = (
-            "complete" if tracking_entry.acceptedPointCount >= 2 else "insufficient_quality"
+            "interrupted"
+            if has_tracking_gap
+            else "complete"
+            if tracking_entry.acceptedPointCount >= 2
+            else "insufficient_quality"
         )
     elif (
         tracking_entry.lastReliableLocationAcquiredAt is None

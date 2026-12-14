@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -10,12 +10,13 @@ import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, useMap 
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { formatLocalAttendanceTime } from "@/lib/attendanceTime";
+import { resolveLocationName } from "@/lib/locationName";
 
 interface JourneyPoint {
   lat: number;
   lng: number;
-  timestamp: string;
-  accuracyMeters: number;
+  timestamp: string | null;
+  accuracyMeters: number | null;
   clientPointId: string;
 }
 
@@ -23,14 +24,21 @@ interface JourneyObservation {
   clientPointId: string;
   latitude: number;
   longitude: number;
-  accuracyMeters: number;
-  acquiredAt: string;
-  receivedAt: string;
+  accuracyMeters: number | null;
+  acquiredAt: string | null;
+  receivedAt: string | null;
   observationType: string;
   speedMetersPerSecond: number | null;
-  qualityStatus: "accepted" | "coarse" | "excluded";
+  qualityStatus: "accepted" | "coarse" | "excluded" | "unknown";
   distanceIncluded: boolean;
   exclusionReason: string | null;
+}
+
+interface TrackingGap {
+  from: string;
+  to: string | null;
+  durationSeconds: number;
+  ongoing?: boolean;
 }
 
 interface AttendanceJourney {
@@ -58,10 +66,13 @@ interface AttendanceJourney {
   workingDurationSeconds: number | null;
   recordedDistanceMeters: number;
   travelDistance: number;
+  distanceSource: "gps_trace" | "legacy_recorded";
   trackingQualityStatus: string;
   acceptedPointCount: number;
   excludedPointCount: number;
   routeSegments: JourneyPoint[][];
+  trackingGaps: TrackingGap[];
+  activeTrackingGap?: TrackingGap | null;
   observations: JourneyObservation[];
 }
 
@@ -81,6 +92,80 @@ function FitJourneyBounds({ points }: { points: Array<[number, number]> }) {
     map.fitBounds(L.latLngBounds(points), { padding: [24, 24], maxZoom: 16 });
   }, [map, points]);
   return null;
+}
+
+function ObservationLocation({
+  point,
+}: {
+  point: JourneyObservation;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [placeName, setPlaceName] = useState<string | null>(null);
+  const [lookupFailed, setLookupFailed] = useState(false);
+  const canResolve =
+    point.qualityStatus !== "excluded" &&
+    Number.isFinite(point.latitude) &&
+    Number.isFinite(point.longitude);
+
+  useEffect(() => {
+    if (!canResolve || !containerRef.current) return;
+    let active = true;
+    const lookup = () => {
+      void resolveLocationName(point.latitude, point.longitude).then(
+        (name) => {
+          if (active) setPlaceName(name);
+        },
+        () => {
+          if (active) setLookupFailed(true);
+        },
+      );
+    };
+
+    if (!("IntersectionObserver" in window)) {
+      lookup();
+      return () => {
+        active = false;
+      };
+    }
+
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        observer.disconnect();
+        lookup();
+      }
+    }, { rootMargin: "80px" });
+    observer.observe(containerRef.current);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [canResolve, point.latitude, point.longitude]);
+
+  const coordinates = `${point.latitude.toFixed(6)}, ${point.longitude.toFixed(6)}`;
+  const mapsUrl = `https://www.google.com/maps?q=${point.latitude},${point.longitude}`;
+
+  return (
+    <div ref={containerRef} className="min-h-10 py-1">
+      {canResolve ? (
+        <a
+          href={mapsUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-primary hover:underline"
+          title={coordinates}
+        >
+          {placeName || (lookupFailed ? `Address unavailable · ${coordinates}` : "Resolving location…")}
+        </a>
+      ) : (
+        <span className="text-muted-foreground">Location excluded from route</span>
+      )}
+      {canResolve && (
+        <span className="block font-mono text-[10px] text-muted-foreground">
+          {coordinates}{point.qualityStatus !== "accepted" ? " · approximate" : ""}
+        </span>
+      )}
+    </div>
+  );
 }
 
 function JourneyMap({
@@ -111,44 +196,52 @@ function JourneyMap({
   });
 
   return (
-    <div className="h-[360px] w-full overflow-hidden rounded-lg border">
-      <MapContainer center={center} zoom={13} scrollWheelZoom className="h-full w-full">
-        <FitJourneyBounds points={points} />
-        <TileLayer
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-        />
-        {routeCoordinates.map((segment, index) => (
-          <React.Fragment key={`segment-${index}`}>
-            {segment.length > 1 && (
-              <Polyline positions={segment} pathOptions={{ color: "#2563eb", weight: 5 }} />
-            )}
-            {segment.map((position, pointIndex) => (
-              <CircleMarker
-                key={`${index}-${pointIndex}`}
-                center={position}
-                radius={4}
-                pathOptions={{ color: "#1d4ed8", fillColor: "#60a5fa", fillOpacity: 1 }}
-              />
-            ))}
-          </React.Fragment>
-        ))}
-        {endpointCoordinates.map((endpoint) => (
-          <Marker
-            key={endpoint.label}
-            position={endpoint.coordinates}
-            icon={endpoint.label === "Check-In" ? startIcon : endIcon}
-          >
-            <Popup>
-              <strong>{endpoint.label}</strong>
-              <br />
-              {formatLocalAttendanceTime(endpoint.label === "Check-In" ? journey.checkIn.time : journey.checkOut.time)}
-              <br />
-              Accuracy: {endpoint.accuracyMeters == null ? "unknown" : `±${Math.round(endpoint.accuracyMeters)} m`}
-            </Popup>
-          </Marker>
-        ))}
-      </MapContainer>
+    <div className="space-y-2">
+      <div className="h-[360px] w-full overflow-hidden rounded-lg border">
+        <MapContainer center={center} zoom={13} scrollWheelZoom className="h-full w-full">
+          <FitJourneyBounds points={points} />
+          <TileLayer
+            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          />
+          {routeCoordinates.map((segment, index) => (
+            <React.Fragment key={`segment-${index}`}>
+              {segment.length > 1 && (
+                <Polyline positions={segment} pathOptions={{ color: "#2563eb", weight: 5 }} />
+              )}
+              {segment.map((position, pointIndex) => (
+                <CircleMarker
+                  key={`${index}-${pointIndex}`}
+                  center={position}
+                  radius={4}
+                  pathOptions={{ color: "#1d4ed8", fillColor: "#60a5fa", fillOpacity: 1 }}
+                />
+              ))}
+            </React.Fragment>
+          ))}
+          {endpointCoordinates.map((endpoint) => (
+            <Marker
+              key={endpoint.label}
+              position={endpoint.coordinates}
+              icon={endpoint.label === "Check-In" ? startIcon : endIcon}
+            >
+              <Popup>
+                <strong>{endpoint.label}</strong>
+                <br />
+                {formatLocalAttendanceTime(endpoint.label === "Check-In" ? journey.checkIn.time : journey.checkOut.time)}
+                <br />
+                Accuracy: {endpoint.accuracyMeters == null ? "unknown" : `±${Math.round(endpoint.accuracyMeters)} m`}
+              </Popup>
+            </Marker>
+          ))}
+        </MapContainer>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {journey.distanceSource === "gps_trace"
+          ? "GPS-trace estimate from reliable recorded points; it is not road-matched or odometer distance."
+          : "Legacy saved route points; GPS accuracy and point timestamps may not be available."}
+        Place names are resolved from coordinates by OpenStreetMap Nominatim.
+      </p>
     </div>
   );
 }
@@ -158,32 +251,21 @@ const LocationCell = ({ value, label }: { value: string | null; label: string })
   const isCoords = value && value.match(/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/);
   
   useEffect(() => {
+    setAddress(null);
     if (isCoords) {
       const [lat, lng] = value.split(',').map(s => s.trim());
-      const cacheKey = `geocode_${lat}_${lng}`;
-      const cached = sessionStorage.getItem(cacheKey);
-      if (cached) {
-        setAddress(cached);
-        return;
-      }
-      fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`, {
-        headers: { 'Accept-Language': 'en-US,en;q=0.9' }
-      })
-      .then(res => res.json())
-      .then(data => {
-        if (data && data.address) {
-          const parts = [];
-          if (data.address.suburb) parts.push(data.address.suburb);
-          if (data.address.city || data.address.town || data.address.village) parts.push(data.address.city || data.address.town || data.address.village);
-          if (data.address.state) parts.push(data.address.state);
-          const shortAddress = parts.join(', ') || data.display_name;
-          setAddress(shortAddress || `Coordinates: ${lat}, ${lng}`);
-          sessionStorage.setItem(cacheKey, shortAddress || `Coordinates: ${lat}, ${lng}`);
-        } else {
-          setAddress(`Coordinates: ${lat}, ${lng}`);
-        }
-      })
-      .catch(() => setAddress(`Coordinates: ${lat}, ${lng}`));
+      let active = true;
+      void resolveLocationName(Number(lat), Number(lng)).then(
+        (name) => {
+          if (active) setAddress(name);
+        },
+        () => {
+          if (active) setAddress(`Coordinates: ${lat}, ${lng}`);
+        },
+      );
+      return () => {
+        active = false;
+      };
     } else {
       setAddress(value);
     }
@@ -237,7 +319,6 @@ export function DailyTrackingDetailModal({
     },
     enabled: isOpen && !!employeeId && !!date,
   });
-  const isAttendanceShift = initialData?.trackingType === "attendance_shift";
   const {
     data: journey,
     isLoading: isJourneyLoading,
@@ -253,10 +334,13 @@ export function DailyTrackingDetailModal({
       );
       return response.data as AttendanceJourney;
     },
-    enabled: isOpen && !!trackingId && isAttendanceShift,
+    enabled: isOpen && !!trackingId,
     retry: 1,
+    staleTime: 0,
+    refetchInterval: isOpen && !!trackingId ? 60_000 : false,
+    refetchIntervalInBackground: false,
   });
-  const isDetailLoading = isAttendanceShift ? isJourneyLoading : isLoading;
+  const isDetailLoading = trackingId ? isJourneyLoading : isLoading;
 
   const apiEmployee = trackingData?.employee || {};
   const coordinateString = (latitude?: number | null, longitude?: number | null) =>
@@ -317,6 +401,9 @@ export function DailyTrackingDetailModal({
   const journeyObservations = journey?.observations ?? [];
   const coarseObservationCount = journeyObservations.filter((point) => point.qualityStatus === "coarse").length;
   const excludedObservationCount = journeyObservations.filter((point) => point.qualityStatus === "excluded").length;
+  const gpsDistanceUnavailable = journey?.distanceSource === "gps_trace" &&
+    !journeyObservations.some((point) => point.distanceIncluded);
+  const isLegacyJourney = journey?.distanceSource === "legacy_recorded";
   const workingDuration = journey?.workingDurationSeconds == null
     ? null
     : `${Math.floor(journey.workingDurationSeconds / 3600)}h ${Math.floor((journey.workingDurationSeconds % 3600) / 60)}m`;
@@ -377,7 +464,7 @@ export function DailyTrackingDetailModal({
               <div className="flex items-center justify-center h-64">
                 <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
               </div>
-            ) : isAttendanceShift && isJourneyError ? (
+            ) : trackingId && isJourneyError ? (
               <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-5 text-sm">
                 <p className="font-semibold">Could not load this shift’s journey.</p>
                 <p className="mt-1 text-muted-foreground">
@@ -520,7 +607,7 @@ export function DailyTrackingDetailModal({
                     </h3>
                   </div>
                   <CardContent className="p-6">
-                    {isAttendanceShift && journey ? (
+                    {journey ? (
                       <div className="space-y-4">
                         {journey.purpose.startsWith("SYNTHETIC TEST DATA") && (
                           <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm font-medium text-amber-900">
@@ -529,16 +616,35 @@ export function DailyTrackingDetailModal({
                         )}
                         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                           <div className="rounded-lg border p-3">
-                            <p className="text-xs text-muted-foreground">Recorded distance</p>
-                            <p className="font-bold">{(journey.recordedDistanceMeters / 1000).toFixed(2)} km</p>
+                            <p className="text-xs text-muted-foreground">
+                              {isLegacyJourney ? "Legacy recorded distance" : "Estimated GPS distance"}
+                            </p>
+                            <p className="font-bold">
+                              {gpsDistanceUnavailable
+                                ? "Insufficient data"
+                                : `${(journey.recordedDistanceMeters / 1000).toFixed(2)} km`}
+                            </p>
+                            {gpsDistanceUnavailable && (
+                              <p className="mt-1 text-xs text-muted-foreground">
+                                No reliable GPS movement segments were available to estimate route distance. This does not mean the employee travelled 0 km.
+                              </p>
+                            )}
                           </div>
                           <div className="rounded-lg border p-3">
-                            <p className="text-xs text-muted-foreground">Reliable observations</p>
-                            <p className="font-bold">{journey.acceptedPointCount} / {journey.observations.length}</p>
+                            <p className="text-xs text-muted-foreground">
+                              {isLegacyJourney ? "Saved route points" : "Reliable observations"}
+                            </p>
+                            <p className="font-bold">
+                              {isLegacyJourney
+                                ? journey.observations.length
+                                : `${journey.acceptedPointCount} / ${journey.observations.length}`}
+                            </p>
                           </div>
                           <div className="rounded-lg border p-3">
                             <p className="text-xs text-muted-foreground">Quality</p>
-                            <p className="font-bold">{journey.trackingQualityStatus.replace(/_/g, " ")}</p>
+                            <p className="font-bold">
+                              {isLegacyJourney ? "Legacy data (unverified)" : journey.trackingQualityStatus.replace(/_/g, " ")}
+                            </p>
                           </div>
                           <div className="rounded-lg border p-3">
                             <p className="text-xs text-muted-foreground">Work duration</p>
@@ -565,10 +671,34 @@ export function DailyTrackingDetailModal({
                         )}
                         {journey.routeSegments.length > 1 && (
                           <p className="text-sm text-amber-800">
-                            The route is split into {journey.routeSegments.length} segments. No line is drawn across missing or unreliable GPS periods.
+                            The route is split into {journey.routeSegments.length} segments. No line is drawn across detected tracking gaps.
                           </p>
                         )}
-                        {journey.routeSegments.length === 0 && journey.observations.length > 0 && (
+                        {(journey.trackingGaps.length > 0 || journey.activeTrackingGap) && (
+                          <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+                            <p className="font-semibold">Location tracking gaps</p>
+                            <p className="mt-1">
+                              These intervals had no reliable location updates. The browser may have been closed or suspended, or location/device connectivity may have been unavailable; the exact cause and shutdown time cannot be verified.
+                            </p>
+                            {journey.activeTrackingGap && (
+                              <p className="mt-2">
+                                No reliable fix has been received since{" "}
+                                {new Date(journey.activeTrackingGap.from).toLocaleString()}.
+                                The gap is ongoing ({Math.round(journey.activeTrackingGap.durationSeconds / 60)} min so far).
+                              </p>
+                            )}
+                            <ul className="mt-2 space-y-1">
+                              {journey.trackingGaps.map((gap) => (
+                                <li key={`${gap.from}-${gap.to}`}>
+                                  {new Date(gap.from).toLocaleString()} to{" "}
+                                  {gap.to ? new Date(gap.to).toLocaleString() : "ongoing"} (
+                                  {Math.round(gap.durationSeconds / 60)} min)
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {!isLegacyJourney && journey.routeSegments.length === 0 && journey.observations.length > 0 && (
                           <p className="text-sm text-amber-800">
                             The recorded points did not meet the reliable-route accuracy threshold of {reliableAccuracyMax} m, so they are not connected or presented as a precise journey.
                           </p>
@@ -582,9 +712,8 @@ export function DailyTrackingDetailModal({
                               <table className="w-full min-w-[850px] text-xs">
                                 <thead className="sticky top-0 bg-background">
                                   <tr className="border-b text-left text-muted-foreground">
-                                    <th className="px-3 py-2">Acquired</th>
+                                    <th className="px-3 py-2">Location / acquired</th>
                                     <th className="px-3 py-2">Type</th>
-                                    <th className="px-3 py-2">Coordinates</th>
                                     <th className="px-3 py-2">Accuracy</th>
                                     <th className="px-3 py-2">Quality / reason</th>
                                     <th className="px-3 py-2">Distance</th>
@@ -593,27 +722,33 @@ export function DailyTrackingDetailModal({
                                 <tbody>
                                   {journey.observations.map((point) => (
                                     <tr key={point.clientPointId} className="border-b last:border-0">
-                                      <td className="whitespace-nowrap px-3 py-2">
-                                        {new Date(point.acquiredAt).toLocaleString()}
-                                        <span className="block text-[10px] text-muted-foreground">
-                                          Received {new Date(point.receivedAt).toLocaleString()}
+                                      <td className="min-w-[250px] px-3 py-2">
+                                        <ObservationLocation point={point} />
+                                        <span className="block whitespace-nowrap text-[11px] text-muted-foreground">
+                                          {point.acquiredAt
+                                            ? formatLocalAttendanceTime(point.acquiredAt)
+                                            : "Time unavailable (legacy data)"}
                                         </span>
+                                        {point.receivedAt && (
+                                          <span className="block text-[10px] text-muted-foreground">
+                                            Received {formatLocalAttendanceTime(point.receivedAt)}
+                                          </span>
+                                        )}
                                       </td>
                                       <td className="px-3 py-2">{point.observationType}</td>
-                                      <td className="whitespace-nowrap px-3 py-2 font-mono">
-                                        {point.qualityStatus === "accepted" && point.accuracyMeters <= reliableAccuracyMax
-                                          ? `${point.latitude.toFixed(6)}, ${point.longitude.toFixed(6)}`
-                                          : "Hidden (coarse/excluded)"}
-                                      </td>
                                       <td className="whitespace-nowrap px-3 py-2">
-                                        ±{Math.round(point.accuracyMeters)} m
+                                        {point.accuracyMeters == null
+                                          ? "Unknown"
+                                          : `±${Math.round(point.accuracyMeters)} m`}
                                       </td>
                                       <td className={`px-3 py-2 ${point.qualityStatus === "accepted" ? "text-emerald-700" : "text-amber-700"}`}>
                                         {point.qualityStatus.replace(/_/g, " ")}
                                         {point.exclusionReason ? ` · ${point.exclusionReason.replace(/_/g, " ")}` : ""}
                                       </td>
                                       <td className="px-3 py-2">
-                                        {point.distanceIncluded ? "Included" : "Not included"}
+                                        {isLegacyJourney
+                                          ? "Legacy distance"
+                                          : point.distanceIncluded ? "Included" : "Not included"}
                                       </td>
                                     </tr>
                                   ))}
@@ -625,12 +760,10 @@ export function DailyTrackingDetailModal({
                           <p className="text-sm text-muted-foreground">No movement observations were recorded for this shift.</p>
                         )}
                       </div>
-                    ) : isAttendanceShift ? (
+                    ) : trackingId ? (
                       <p className="text-sm text-muted-foreground">Loading exact shift journey…</p>
                     ) : (
-                      <p className="text-sm text-muted-foreground">
-                        A normalized journey map is available for attendance shifts. This record is {initialData?.trackingType || "not identified as an attendance shift"}.
-                      </p>
+                      <p className="text-sm text-muted-foreground">No tracking session is linked to this record.</p>
                     )}
                   </CardContent>
                 </Card>

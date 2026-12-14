@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useMasterData } from '@/contexts/MasterDataContext';
 import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-leaflet';
@@ -14,7 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
-import { Play, Pause, Navigation, Clock, Banknote, MapPin, CheckCircle2, User, Camera, Receipt, Plus, X, Loader2, History, ChevronLeft, SwitchCamera, FileText } from 'lucide-react';
+import { Play, Pause, Navigation, Clock, Banknote, MapPin, CheckCircle2, User, Camera, Receipt, Plus, X, Loader2, History, ChevronLeft, SwitchCamera, FileText, RefreshCw } from 'lucide-react';
 import { SiteVisitReportFormModal, SiteVisitReportData } from '@/components/modals/SiteVisitReportFormModal';
 import { format } from "date-fns";
 import { useTransparentLogo } from "@/hooks/useTransparentLogo";
@@ -33,6 +33,15 @@ L.Icon.Default.mergeOptions({
 
 const RATE_PER_KM = 5; // ₹5 per km
 import { ChevronDown, Calendar, Briefcase } from "lucide-react";
+
+interface VehicleConfig {
+  id: string;
+  name: string;
+  type: string;
+  ratePerKm: number;
+}
+
+type VehicleListResponse = VehicleConfig[] | { results?: VehicleConfig[] };
 
 function MapResizer({ isFullScreen }: { isFullScreen: boolean }) {
   const map = useMap();
@@ -250,7 +259,9 @@ export function LiveTrackingMap() {
   const [isGeocoding, setIsGeocoding] = useState(false);
   const [purposeInput, setPurposeInput] = useState("");
   const [vehicleType, setVehicleType] = useState("");
-  const [vehicles, setVehicles] = useState<any[]>([]);
+  const [vehicles, setVehicles] = useState<VehicleConfig[]>([]);
+  const [vehiclesLoading, setVehiclesLoading] = useState(true);
+  const [vehiclesError, setVehiclesError] = useState<string | null>(null);
   const [meterPhoto, setMeterPhoto] = useState<string | null>(null);
   const [startMeterReading, setStartMeterReading] = useState<string>("");
   const [endMeterReading, setEndMeterReading] = useState<string>("");
@@ -768,20 +779,31 @@ export function LiveTrackingMap() {
     }
   }, [meetings, hasStartedTrip]);
 
-  useEffect(() => {
-    const fetchVehicles = async () => {
-      try {
-        const res = await fetch(`/api/ops/vehicles/`);
-        if (res.ok) {
-          const data = await res.json();
-          setVehicles(Array.isArray(data) ? data : (data.results || []));
-        }
-      } catch (e) {
-        console.error("Failed to fetch vehicles", e);
+  const fetchVehicles = useCallback(async () => {
+    setVehiclesLoading(true);
+    setVehiclesError(null);
+    try {
+      const response = await api.get<VehicleListResponse>("/api/ops/vehicles/");
+      const data = response.data;
+      const items = Array.isArray(data) ? data : data.results;
+      if (!Array.isArray(items)) {
+        throw new Error("The vehicle list response had an unexpected format.");
       }
-    };
-    fetchVehicles();
+      setVehicles(items);
+    } catch (error) {
+      console.error("Failed to fetch vehicles", error);
+      setVehicles([]);
+      setVehiclesError(
+        "Could not load vehicles. Retry or ask your administrator to check vehicle access."
+      );
+    } finally {
+      setVehiclesLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void fetchVehicles();
+  }, [fetchVehicles]);
 
   const [tripStartTime, setTripStartTime] = useState<Date | null>(() => {
     const saved = localStorage.getItem(`tracking_${sessionStorage.getItem('employeeId')}_start_time`);
@@ -1633,7 +1655,7 @@ export function LiveTrackingMap() {
   };
 
   const selectedVehicleForCalc = vehicles.find(v => v.name === vehicleType);
-  const currentRate = selectedVehicleForCalc ? parseFloat(selectedVehicleForCalc.ratePerKm) : RATE_PER_KM;
+  const currentRate = selectedVehicleForCalc ? Number(selectedVehicleForCalc.ratePerKm) : RATE_PER_KM;
   const reimbursement = (distance * currentRate).toFixed(2);
 
   const handleEndRoute = async () => {
@@ -2311,15 +2333,41 @@ export function LiveTrackingMap() {
                 <div className="space-y-2">
                   <Label>Vehicle Type <span className="text-destructive">*</span></Label>
                   <Select value={vehicleType} onValueChange={setVehicleType}>
-                    <SelectTrigger className="h-12 rounded-xl">
+                    <SelectTrigger className="h-12 rounded-xl" aria-label="Select vehicle type">
                       <SelectValue placeholder="Select Vehicle" />
                     </SelectTrigger>
                     <SelectContent>
-                      {vehicles.map((v: any) => (
+                      {vehiclesLoading ? (
+                        <SelectItem value="vehicle-list-loading" disabled>
+                          Loading vehicles...
+                        </SelectItem>
+                      ) : vehiclesError ? (
+                        <SelectItem value="vehicle-list-error" disabled>
+                          Vehicle list unavailable
+                        </SelectItem>
+                      ) : vehicles.length === 0 ? (
+                        <SelectItem value="vehicle-list-empty" disabled>
+                          No vehicles configured
+                        </SelectItem>
+                      ) : vehicles.map((v) => (
                         <SelectItem key={v.id} value={v.name}>{v.name} ({v.type})</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
+                  {vehiclesError && (
+                    <div className="flex items-center justify-between gap-3 text-sm text-destructive" role="alert">
+                      <span>{vehiclesError}</span>
+                      <Button type="button" variant="outline" size="sm" onClick={() => void fetchVehicles()}>
+                        <RefreshCw className="mr-2 h-4 w-4" />
+                        Retry
+                      </Button>
+                    </div>
+                  )}
+                  {!vehiclesLoading && !vehiclesError && vehicles.length === 0 && (
+                    <p className="text-sm text-muted-foreground" role="status">
+                      No vehicles are configured for your organization. Ask an administrator to add one.
+                    </p>
+                  )}
                 </div>
 
 

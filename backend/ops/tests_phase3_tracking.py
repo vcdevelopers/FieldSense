@@ -20,6 +20,7 @@ from .models import (
 )
 from .serializers import TrackingEntrySerializer
 from .tracking_services import check_in, get_business_date
+from .tracking_quality import recalculate_tracking_metrics
 
 
 class Phase3AttendanceLifecycleTests(APITestCase):
@@ -111,6 +112,53 @@ class Phase3AttendanceLifecycleTests(APITestCase):
         self.assertEqual(second.status_code, 409, second.data)
         self.assertEqual(AttendanceEntry.objects.count(), 1)
         self.assertEqual(TrackingEntry.objects.count(), 1)
+
+    def test_tracking_and_attendance_lists_support_date_ranges_and_all_time(self):
+        created, _ = self._check_in()
+        self.assertEqual(created.status_code, 201, created.data)
+        tracking = TrackingEntry.objects.get(pk=created.data["tracking"]["id"])
+        historical_date = timezone.localdate() - timedelta(days=45)
+        tracking.date = historical_date
+        tracking.save(update_fields=("date",))
+        attendance = tracking.attendanceEntry
+        attendance.date = historical_date
+        attendance.save(update_fields=("date",))
+
+        for endpoint, expected_id in (
+            ("/api/ops/tracking-entries/", str(tracking.pk)),
+            ("/api/ops/attendance/", str(attendance.pk)),
+        ):
+            range_response = self.client.get(
+                endpoint,
+                {
+                    "start_date": historical_date.isoformat(),
+                    "end_date": historical_date.isoformat(),
+                },
+            )
+            self.assertEqual(range_response.status_code, 200, range_response.data)
+            self.assertEqual(
+                [item["id"] for item in range_response.data],
+                [expected_id],
+            )
+
+            all_time_response = self.client.get(
+                endpoint,
+                {"end_date": timezone.localdate().isoformat()},
+            )
+            self.assertEqual(all_time_response.status_code, 200, all_time_response.data)
+            self.assertEqual(
+                [item["id"] for item in all_time_response.data],
+                [expected_id],
+            )
+
+    def test_tracking_and_attendance_lists_reject_reversed_date_ranges(self):
+        query = {
+            "start_date": (timezone.localdate() + timedelta(days=1)).isoformat(),
+            "end_date": timezone.localdate().isoformat(),
+        }
+        for endpoint in ("/api/ops/tracking-entries/", "/api/ops/attendance/"):
+            response = self.client.get(endpoint, query)
+            self.assertEqual(response.status_code, 400, response.data)
 
     def test_failure_after_writes_rolls_back_the_entire_checkin(self):
         payload = {
@@ -326,6 +374,171 @@ class Phase3AttendanceLifecycleTests(APITestCase):
             serialized = TrackingEntrySerializer(tracking).data
         self.assertTrue(serialized["lastLocationStale"])
         self.assertEqual(serialized["trackingQualityStatus"], "interrupted")
+
+    def test_journey_reports_gap_between_reliable_points(self):
+        created, _ = self._check_in()
+        self.assertEqual(created.status_code, 201, created.data)
+        tracking = TrackingEntry.objects.get(pk=created.data["tracking"]["id"])
+        first_point = TrackingPoint.objects.get(trackingEntry=tracking)
+        next_time = first_point.acquiredAt + timedelta(seconds=361)
+        TrackingPoint.objects.create(
+            trackingEntry=tracking,
+            clientPointId=uuid4(),
+            latitude=12.001,
+            longitude=77.001,
+            accuracyMeters=20,
+            acquiredAt=next_time,
+            observationType="heartbeat",
+        )
+
+        journey = self.client.get(
+            f"/api/ops/tracking-entries/{tracking.pk}/journey/?date={tracking.date.isoformat()}",
+            HTTP_X_CSRFTOKEN=self.csrf,
+        )
+
+        self.assertEqual(journey.status_code, 200, journey.data)
+        self.assertEqual(len(journey.data["trackingGaps"]), 1)
+        gap = journey.data["trackingGaps"][0]
+        self.assertEqual(gap["durationSeconds"], 361)
+        self.assertEqual(gap["from"], first_point.acquiredAt.isoformat())
+        self.assertEqual(gap["to"], next_time.isoformat())
+
+        tracking.checkOutTime = next_time + timedelta(seconds=39)
+        tracking.status = "completed"
+        tracking.save(update_fields=("checkOutTime", "status"))
+        with patch("ops.tracking_quality.timezone.now", return_value=tracking.checkOutTime):
+            recalculate_tracking_metrics(tracking)
+        tracking.refresh_from_db()
+        self.assertEqual(tracking.trackingQualityStatus, "interrupted")
+
+    def test_active_journey_reports_ongoing_gap_after_last_reliable_fix(self):
+        created, _ = self._check_in()
+        self.assertEqual(created.status_code, 201, created.data)
+        tracking = TrackingEntry.objects.get(pk=created.data["tracking"]["id"])
+        last_point = TrackingPoint.objects.get(trackingEntry=tracking)
+        now = last_point.acquiredAt + timedelta(seconds=420)
+
+        with patch("ops.views.timezone.now", return_value=now):
+            journey = self.client.get(
+                f"/api/ops/tracking-entries/{tracking.pk}/journey/?date={tracking.date.isoformat()}",
+                HTTP_X_CSRFTOKEN=self.csrf,
+            )
+
+        self.assertEqual(journey.status_code, 200, journey.data)
+        self.assertEqual(journey.data["trackingQualityStatus"], "interrupted")
+        self.assertEqual(journey.data["activeTrackingGap"]["from"], last_point.acquiredAt.isoformat())
+        self.assertIsNone(journey.data["activeTrackingGap"]["to"])
+        self.assertEqual(journey.data["activeTrackingGap"]["durationSeconds"], 420)
+
+    def test_distance_does_not_bridge_an_unreliable_gps_point(self):
+        created, _ = self._check_in()
+        self.assertEqual(created.status_code, 201, created.data)
+        tracking = TrackingEntry.objects.get(pk=created.data["tracking"]["id"])
+        initial = TrackingPoint.objects.get(trackingEntry=tracking)
+        first_reliable = TrackingPoint.objects.create(
+            trackingEntry=tracking,
+            clientPointId=uuid4(),
+            latitude=12.001,
+            longitude=77.0,
+            accuracyMeters=20,
+            acquiredAt=initial.acquiredAt + timedelta(seconds=30),
+            observationType="heartbeat",
+        )
+        TrackingPoint.objects.create(
+            trackingEntry=tracking,
+            clientPointId=uuid4(),
+            latitude=12.002,
+            longitude=77.0,
+            accuracyMeters=250,
+            acquiredAt=initial.acquiredAt + timedelta(seconds=60),
+            observationType="heartbeat",
+        )
+        after_unreliable = TrackingPoint.objects.create(
+            trackingEntry=tracking,
+            clientPointId=uuid4(),
+            latitude=12.003,
+            longitude=77.0,
+            accuracyMeters=20,
+            acquiredAt=initial.acquiredAt + timedelta(seconds=90),
+            observationType="heartbeat",
+        )
+
+        recalculate_tracking_metrics(tracking)
+
+        tracking.refresh_from_db()
+        first_reliable.refresh_from_db()
+        after_unreliable.refresh_from_db()
+        self.assertAlmostEqual(
+            tracking.recordedDistanceMeters,
+            111.2,
+            delta=1.0,
+        )
+        self.assertTrue(first_reliable.distanceIncluded)
+        self.assertFalse(after_unreliable.distanceIncluded)
+
+    def test_regular_stationary_fixes_do_not_create_a_tracking_gap(self):
+        created, _ = self._check_in()
+        self.assertEqual(created.status_code, 201, created.data)
+        tracking = TrackingEntry.objects.get(pk=created.data["tracking"]["id"])
+        initial = TrackingPoint.objects.get(trackingEntry=tracking)
+        for seconds in (300, 600):
+            TrackingPoint.objects.create(
+                trackingEntry=tracking,
+                clientPointId=uuid4(),
+                latitude=12.0,
+                longitude=77.0,
+                accuracyMeters=20,
+                acquiredAt=initial.acquiredAt + timedelta(seconds=seconds),
+                observationType="heartbeat",
+            )
+        tracking.checkOutTime = initial.acquiredAt + timedelta(seconds=610)
+        tracking.status = "completed"
+        tracking.save(update_fields=("checkOutTime", "status"))
+
+        recalculate_tracking_metrics(tracking)
+
+        tracking.refresh_from_db()
+        self.assertEqual(tracking.recordedDistanceMeters, 0)
+        self.assertEqual(tracking.trackingQualityStatus, "complete")
+
+    def test_legacy_trip_journey_returns_saved_route_points_without_fabricated_metadata(self):
+        started = timezone.now() - timedelta(days=45)
+        tracking = TrackingEntry.objects.create(
+            organization=self.organization,
+            employee=self.employee,
+            employeeId=self.employee.employeeId,
+            employeeName=self.employee.fullName,
+            role="Employee",
+            currentLocation="12.001, 77.001",
+            checkInTime=started,
+            checkOutTime=started + timedelta(hours=1),
+            trackingType="trip",
+            travelDistance=3.2,
+            status="completed",
+            date=get_business_date() - timedelta(days=45),
+            routePath=[
+                [12.0, 77.0],
+                {
+                    "latitude": 12.001,
+                    "longitude": 77.001,
+                    "timestamp": (started + timedelta(minutes=5)).isoformat(),
+                },
+            ],
+        )
+
+        response = self.client.get(
+            f"/api/ops/tracking-entries/{tracking.pk}/journey/?date={tracking.date.isoformat()}",
+            HTTP_X_CSRFTOKEN=self.csrf,
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["trackingType"], "trip")
+        self.assertEqual(response.data["distanceSource"], "legacy_recorded")
+        self.assertEqual(response.data["recordedDistanceMeters"], 3200)
+        self.assertEqual(len(response.data["observations"]), 2)
+        self.assertIsNone(response.data["observations"][0]["acquiredAt"])
+        self.assertEqual(response.data["observations"][0]["qualityStatus"], "unknown")
+        self.assertEqual(len(response.data["routeSegments"]), 1)
 
     def test_attendance_shift_serializes_latest_reliable_location(self):
         created, _ = self._check_in()

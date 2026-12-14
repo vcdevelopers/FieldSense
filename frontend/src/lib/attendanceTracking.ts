@@ -260,7 +260,11 @@ export class AttendanceTrackingProvider {
     });
   }
 
-  async start(identity: TrackingIdentity, policy: GpsPolicy): Promise<void> {
+  async start(
+    identity: TrackingIdentity,
+    policy: GpsPolicy,
+    lastLocationAcquiredAt?: string | null,
+  ): Promise<void> {
     if (this.identity?.accountId === identity.accountId &&
         this.identity?.organizationId === identity.organizationId &&
         this.identity?.shiftId === identity.shiftId &&
@@ -272,6 +276,10 @@ export class AttendanceTrackingProvider {
     this.identity = identity;
     this.policy = policy;
     this.paused = false;
+    const lastLocationTimestamp = lastLocationAcquiredAt
+      ? Date.parse(lastLocationAcquiredAt)
+      : Number.NaN;
+    this.lastHeartbeatAt = Number.isFinite(lastLocationTimestamp) ? lastLocationTimestamp : 0;
     await this.acquireTabOwnership();
     if (!this.lockAcquired) {
       await this.emitStatus({ gpsAvailable: false, message: "Another tab is responsible for tracking." });
@@ -299,12 +307,15 @@ export class AttendanceTrackingProvider {
     });
     this.heartbeatTimer = window.setInterval(() => {
       void this.emitHeartbeatIfDue();
-    }, Math.max(15_000, (policy.heartbeat_target_seconds ?? 60) * 1000));
+    }, Math.min(15_000, Math.max(1_000, (policy.heartbeat_target_seconds ?? 300) * 1000)));
     this.syncTimer = window.setInterval(() => {
       void this.synchronize();
     }, 30_000);
     window.addEventListener("online", this.onOnline);
     window.addEventListener("offline", this.onOffline);
+    document.addEventListener("visibilitychange", this.onVisibilityChange);
+    void this.synchronize();
+    void this.emitHeartbeatIfDue();
     await this.emitStatus();
   }
 
@@ -313,6 +324,11 @@ export class AttendanceTrackingProvider {
   };
   private onOffline = (): void => {
     void this.emitStatus({ offline: true });
+  };
+  private onVisibilityChange = (): void => {
+    if (document.visibilityState !== "visible") return;
+    void this.emitHeartbeatIfDue();
+    void this.synchronize();
   };
 
   private async acquireTabOwnership(): Promise<void> {
@@ -522,7 +538,7 @@ export class AttendanceTrackingProvider {
         timestamp: acquiredAt,
         ...(typeof speed === "number" && Number.isFinite(speed) && speed >= 0 ? { speed } : {}),
       };
-      this.lastHeartbeatAt = Date.now();
+      this.lastHeartbeatAt = acquiredAt;
       await this.emitStatus({
         gpsAvailable: true,
         reducedAccuracy: accuracy > (policy.reliable_route_accuracy_max_meters ?? 100),
@@ -590,6 +606,7 @@ export class AttendanceTrackingProvider {
     this.leaseTimer = null;
     window.removeEventListener("online", this.onOnline);
     window.removeEventListener("offline", this.onOffline);
+    document.removeEventListener("visibilitychange", this.onVisibilityChange);
     this.lockRelease?.();
     this.lockRelease = null;
     this.lockAcquired = false;

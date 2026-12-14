@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { motion } from "framer-motion";
 import { 
-  MapPin, Clock, Navigation, User, Activity, AlertTriangle, Map, BarChart3, Settings,
+  MapPin, Clock, Navigation, Activity, AlertTriangle, Map, BarChart3, Settings,
   CheckCircle, XCircle, Timer, TrendingUp, Shield, Bell, Zap, Target, Gauge, FileText,
   UserCheck, UserX, AlarmClock, LogOut, Hourglass, Eye, Edit, Download, Camera, Calendar, Users, Car
 } from "lucide-react";
@@ -50,6 +50,52 @@ const allSubTabs = [
   { id: "regularization", label: "Regularization", icon: Clock, adminOnly: true },
   { id: "vehicle-management", label: "Vehicle Management", icon: Car, adminOnly: true },
 ];
+
+type DateRangePreset = "today" | "week" | "month" | "all" | "custom";
+
+interface TrackingDateRange {
+  startDate?: string;
+  endDate: string;
+}
+
+type ListResponse<T> = T[] | { results?: T[] };
+
+function formatUtcDate(value: Date): string {
+  return value.toISOString().slice(0, 10);
+}
+
+function resolveDateRange(
+  preset: DateRangePreset,
+  businessDate: string,
+  customStartDate: string,
+  customEndDate: string,
+): TrackingDateRange | null {
+  if (!businessDate) return null;
+  if (preset === "all") return { endDate: businessDate };
+  if (preset === "custom") {
+    if (!customStartDate || !customEndDate || customStartDate > customEndDate) return null;
+    return { startDate: customStartDate, endDate: customEndDate };
+  }
+  if (preset === "today") return { startDate: businessDate, endDate: businessDate };
+
+  const date = new Date(`${businessDate}T00:00:00Z`);
+  if (preset === "week") {
+    const daysSinceMonday = (date.getUTCDay() + 6) % 7;
+    date.setUTCDate(date.getUTCDate() - daysSinceMonday);
+    return { startDate: formatUtcDate(date), endDate: businessDate };
+  }
+
+  return {
+    startDate: `${businessDate.slice(0, 7)}-01`,
+    endDate: businessDate,
+  };
+}
+
+function listFromResponse<T>(data: ListResponse<T>): T[] {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data.results)) return data.results;
+  throw new Error("The tracking API returned an unexpected list format.");
+}
 
 const LocationCell = ({ value, status }: { value: string, status: string }) => {
   const [address, setAddress] = useState<string | null>(null);
@@ -115,10 +161,17 @@ const LocationCell = ({ value, status }: { value: string, status: string }) => {
 };
 
 export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "team" }) {
-  const { trackingEntries, attendanceEntries, geoFenceAlerts, roles, rolePermissions, employees } = useMasterData();
+  const { geoFenceAlerts, roles, rolePermissions, employees } = useMasterData();
   const rawRole = sessionStorage.getItem("userRole") || "EMPLOYEE";
   const [selectedDate, setSelectedDate] = useState("");
   const [businessDateError, setBusinessDateError] = useState<string | null>(null);
+  const [dateRangePreset, setDateRangePreset] = useState<DateRangePreset>("today");
+  const [customStartDate, setCustomStartDate] = useState("");
+  const [customEndDate, setCustomEndDate] = useState("");
+  const [rangeTrackingEntries, setRangeTrackingEntries] = useState<TrackingEntry[]>([]);
+  const [rangeAttendanceEntries, setRangeAttendanceEntries] = useState<AttendanceEntry[]>([]);
+  const [isRangeLoading, setIsRangeLoading] = useState(false);
+  const [rangeError, setRangeError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -134,6 +187,70 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!selectedDate) return;
+    const range = resolveDateRange(
+      dateRangePreset,
+      selectedDate,
+      customStartDate,
+      customEndDate,
+    );
+    if (!range) {
+      setIsRangeLoading(false);
+      setRangeError(
+        dateRangePreset === "custom"
+          ? "Choose a valid start and end date; the end date must not be before the start date."
+          : "Could not determine the selected date range."
+      );
+      setRangeTrackingEntries([]);
+      setRangeAttendanceEntries([]);
+      return;
+    }
+
+    let active = true;
+    const params = new URLSearchParams();
+    if (range.startDate) params.set("start_date", range.startDate);
+    params.set("end_date", range.endDate);
+    const query = params.toString();
+    setIsRangeLoading(true);
+    setRangeError(null);
+
+    let requestPending = false;
+    const loadRange = async () => {
+      if (!active || requestPending) return;
+      requestPending = true;
+      setIsRangeLoading(true);
+      try {
+        const [trackingResponse, attendanceResponse] = await Promise.all([
+          api.get<ListResponse<TrackingEntry>>(`/api/ops/tracking-entries/?${query}`),
+          api.get<ListResponse<AttendanceEntry>>(`/api/ops/attendance/?${query}`),
+        ]);
+        if (!active) return;
+        setRangeTrackingEntries(listFromResponse(trackingResponse.data));
+        setRangeAttendanceEntries(listFromResponse(attendanceResponse.data));
+        setRangeError(null);
+      } catch (error: unknown) {
+        console.error("Could not load tracking records for the selected period.", error);
+        if (!active) return;
+        setRangeError("Could not load tracking records for this period. Please retry.");
+        setRangeTrackingEntries([]);
+        setRangeAttendanceEntries([]);
+      } finally {
+        requestPending = false;
+        if (active) setIsRangeLoading(false);
+      }
+    };
+    void loadRange();
+    const refreshInterval = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadRange();
+    }, 60_000);
+
+    return () => {
+      active = false;
+      window.clearInterval(refreshInterval);
+    };
+  }, [selectedDate, dateRangePreset, customStartDate, customEndDate]);
   
   // --- PERMISSION CHECKS ---
   const currentRole = roles?.find(r => r.roleCode?.toLowerCase() === rawRole.toLowerCase());
@@ -154,9 +271,20 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
 
   const subTabs = allSubTabs.filter(tab => !tab.adminOnly || isManager);
 
-  const attendanceData = [...attendanceEntries]
+  const selectedDateRange = resolveDateRange(
+    dateRangePreset,
+    selectedDate,
+    customStartDate,
+    customEndDate,
+  );
+  const isDateWithinRange = (value: string) =>
+    !!selectedDateRange &&
+    (!selectedDateRange.startDate || value >= selectedDateRange.startDate) &&
+    value <= selectedDateRange.endDate;
+
+  const attendanceData = [...rangeAttendanceEntries]
     .filter(entry => {
-      if (entry.date !== selectedDate) return false;
+      if (!isDateWithinRange(entry.date)) return false;
       return viewMode === "team" || 
         entry.employeeCode === employeeId || 
         entry.employeeName.toLowerCase() === userName.toLowerCase() ||
@@ -170,10 +298,10 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
       return timeB.localeCompare(timeA);
     });
 
-  const trackingData = [...trackingEntries]
+  const trackingData = [...rangeTrackingEntries]
     .filter(entry => {
       const entryDate = entry.date || "";
-      if (entryDate !== selectedDate) return false;
+      if (!isDateWithinRange(entryDate)) return false;
       return viewMode === "team" || 
         entry.employeeId === employeeId || 
         entry.employeeId === sessionStorage.getItem("userId") || 
@@ -204,6 +332,9 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
       alert("No data available to export");
       return;
     }
+    const exportRange = dateRangePreset === "custom"
+      ? `${customStartDate}_to_${customEndDate}`
+      : dateRangePreset;
 
     const headers = [
       "Date",
@@ -240,7 +371,7 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
     const link = document.createElement("a");
     const url = URL.createObjectURL(blob);
     link.setAttribute("href", url);
-    link.setAttribute("download", `Live_Tracking_${selectedDate}.csv`);
+    link.setAttribute("download", `Live_Tracking_${exportRange}.csv`);
     link.style.visibility = "hidden";
     document.body.appendChild(link);
     link.click();
@@ -687,7 +818,6 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
   // ============= STATISTICS =============
   
   // Live Tracking Stats
-  const onlineCount = trackingData.filter((t) => t.status === "online").length;
   const avgPlanVsActual = Math.round(
     trackingData.reduce((sum, t) => sum + t.planVsActual, 0) / trackingData.length
   );
@@ -739,19 +869,20 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
   // ============= RENDER DASHBOARD CARDS =============
   const renderDashboardCards = () => {
     if (activeSubTab === "live-tracking") {
-      const completedCount = attendanceData.filter(a => a.actualCheckOut !== null).length;
-      
-      // Calculate team size using `employees` or fallback to attendance records if employees not populated yet
-      const teamSize = employees && employees.length > 0 ? employees.length : attendanceData.length;
-      const forgotCheckInCount = Math.max(0, teamSize - attendanceData.length);
+      const completedCount = trackingData.filter(
+        (entry) => entry.status === "completed" || !!entry.checkOutTime,
+      ).length;
+      const interruptedCount = trackingData.filter(
+        (entry) => entry.trackingQualityStatus === "interrupted" || entry.lastLocationStale,
+      ).length;
 
       return (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {[
-            { label: "Active Now", value: `${onlineCount}/${teamSize}`, icon: User, color: "text-success" },
-            { label: "Completed", value: String(completedCount), icon: CheckCircle, color: "text-primary" },
-            { label: "Forgot Check In", value: String(forgotCheckInCount), icon: UserX, color: "text-destructive" },
-            { label: "Alerts Today", value: String(totalAlerts), icon: AlertTriangle, color: "text-warning" },
+            { label: "Tracking Records", value: String(trackingData.length), icon: Activity, color: "text-primary" },
+            { label: "Completed", value: String(completedCount), icon: CheckCircle, color: "text-success" },
+            { label: "Interrupted", value: String(interruptedCount), icon: AlertTriangle, color: "text-warning" },
+            { label: "Distance", value: `${totalDistance} km`, icon: Navigation, color: "text-accent" },
           ].map((stat, index) => (
             <motion.div
               key={stat.label}
@@ -919,15 +1050,57 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
             );
           })}
         </div>
-        <div className="flex items-center gap-2 px-2">
-          <Label htmlFor="date-filter" className="text-sm font-medium text-muted-foreground whitespace-nowrap">Date:</Label>
-          <Input 
-            id="date-filter" 
-            type="date" 
-            value={selectedDate} 
-            onChange={(e) => setSelectedDate(e.target.value)}
-            className="w-auto h-9"
-          />
+        <div className="flex flex-wrap items-center gap-2 px-2">
+          <Label htmlFor="tracking-period" className="text-sm font-medium text-muted-foreground whitespace-nowrap">
+            Period:
+          </Label>
+          <Select
+            value={dateRangePreset}
+            onValueChange={(value) => {
+              const preset = value as DateRangePreset;
+              if (["today", "week", "month", "all", "custom"].includes(preset)) {
+                setDateRangePreset(preset);
+                if (preset === "custom" && selectedDate) {
+                  setCustomStartDate((current) => current || selectedDate);
+                  setCustomEndDate((current) => current || selectedDate);
+                }
+              }
+            }}
+          >
+            <SelectTrigger id="tracking-period" className="h-9 w-[150px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="today">Today</SelectItem>
+              <SelectItem value="week">This week</SelectItem>
+              <SelectItem value="month">This month</SelectItem>
+              <SelectItem value="all">All time</SelectItem>
+              <SelectItem value="custom">Custom range</SelectItem>
+            </SelectContent>
+          </Select>
+          {dateRangePreset === "custom" && (
+            <>
+              <Label htmlFor="tracking-start-date" className="text-sm text-muted-foreground">From:</Label>
+              <Input
+                id="tracking-start-date"
+                type="date"
+                value={customStartDate}
+                max={selectedDate || undefined}
+                onChange={(event) => setCustomStartDate(event.target.value)}
+                className="h-9 w-auto"
+              />
+              <Label htmlFor="tracking-end-date" className="text-sm text-muted-foreground">To:</Label>
+              <Input
+                id="tracking-end-date"
+                type="date"
+                value={customEndDate}
+                min={customStartDate || undefined}
+                max={selectedDate || undefined}
+                onChange={(event) => setCustomEndDate(event.target.value)}
+                className="h-9 w-auto"
+              />
+            </>
+          )}
           {businessDateError && (
             <span className="text-xs text-destructive" role="alert">{businessDateError}</span>
           )}
@@ -952,6 +1125,14 @@ export function DailyTrackingTab({ viewMode = "team" }: { viewMode?: "self" | "t
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.2 }}
       >
+        {activeSubTab === "live-tracking" && isRangeLoading && (
+          <p className="mb-3 text-sm text-muted-foreground" role="status">
+            Loading tracking records for the selected period...
+          </p>
+        )}
+        {activeSubTab === "live-tracking" && rangeError && (
+          <p className="mb-3 text-sm text-destructive" role="alert">{rangeError}</p>
+        )}
         {activeSubTab === "vehicle-management" ? null : renderDataTable()}
       </motion.div>
 
