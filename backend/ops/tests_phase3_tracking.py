@@ -411,6 +411,135 @@ class Phase3AttendanceLifecycleTests(APITestCase):
         tracking.refresh_from_db()
         self.assertEqual(tracking.trackingQualityStatus, "interrupted")
 
+    def test_active_journey_reports_ongoing_gap_after_last_reliable_fix(self):
+        created, _ = self._check_in()
+        self.assertEqual(created.status_code, 201, created.data)
+        tracking = TrackingEntry.objects.get(pk=created.data["tracking"]["id"])
+        last_point = TrackingPoint.objects.get(trackingEntry=tracking)
+        now = last_point.acquiredAt + timedelta(seconds=420)
+
+        with patch("ops.views.timezone.now", return_value=now):
+            journey = self.client.get(
+                f"/api/ops/tracking-entries/{tracking.pk}/journey/?date={tracking.date.isoformat()}",
+                HTTP_X_CSRFTOKEN=self.csrf,
+            )
+
+        self.assertEqual(journey.status_code, 200, journey.data)
+        self.assertEqual(journey.data["trackingQualityStatus"], "interrupted")
+        self.assertEqual(journey.data["activeTrackingGap"]["from"], last_point.acquiredAt.isoformat())
+        self.assertIsNone(journey.data["activeTrackingGap"]["to"])
+        self.assertEqual(journey.data["activeTrackingGap"]["durationSeconds"], 420)
+
+    def test_distance_does_not_bridge_an_unreliable_gps_point(self):
+        created, _ = self._check_in()
+        self.assertEqual(created.status_code, 201, created.data)
+        tracking = TrackingEntry.objects.get(pk=created.data["tracking"]["id"])
+        initial = TrackingPoint.objects.get(trackingEntry=tracking)
+        first_reliable = TrackingPoint.objects.create(
+            trackingEntry=tracking,
+            clientPointId=uuid4(),
+            latitude=12.001,
+            longitude=77.0,
+            accuracyMeters=20,
+            acquiredAt=initial.acquiredAt + timedelta(seconds=30),
+            observationType="heartbeat",
+        )
+        TrackingPoint.objects.create(
+            trackingEntry=tracking,
+            clientPointId=uuid4(),
+            latitude=12.002,
+            longitude=77.0,
+            accuracyMeters=250,
+            acquiredAt=initial.acquiredAt + timedelta(seconds=60),
+            observationType="heartbeat",
+        )
+        after_unreliable = TrackingPoint.objects.create(
+            trackingEntry=tracking,
+            clientPointId=uuid4(),
+            latitude=12.003,
+            longitude=77.0,
+            accuracyMeters=20,
+            acquiredAt=initial.acquiredAt + timedelta(seconds=90),
+            observationType="heartbeat",
+        )
+
+        recalculate_tracking_metrics(tracking)
+
+        tracking.refresh_from_db()
+        first_reliable.refresh_from_db()
+        after_unreliable.refresh_from_db()
+        self.assertAlmostEqual(
+            tracking.recordedDistanceMeters,
+            111.2,
+            delta=1.0,
+        )
+        self.assertTrue(first_reliable.distanceIncluded)
+        self.assertFalse(after_unreliable.distanceIncluded)
+
+    def test_regular_stationary_fixes_do_not_create_a_tracking_gap(self):
+        created, _ = self._check_in()
+        self.assertEqual(created.status_code, 201, created.data)
+        tracking = TrackingEntry.objects.get(pk=created.data["tracking"]["id"])
+        initial = TrackingPoint.objects.get(trackingEntry=tracking)
+        for seconds in (300, 600):
+            TrackingPoint.objects.create(
+                trackingEntry=tracking,
+                clientPointId=uuid4(),
+                latitude=12.0,
+                longitude=77.0,
+                accuracyMeters=20,
+                acquiredAt=initial.acquiredAt + timedelta(seconds=seconds),
+                observationType="heartbeat",
+            )
+        tracking.checkOutTime = initial.acquiredAt + timedelta(seconds=610)
+        tracking.status = "completed"
+        tracking.save(update_fields=("checkOutTime", "status"))
+
+        recalculate_tracking_metrics(tracking)
+
+        tracking.refresh_from_db()
+        self.assertEqual(tracking.recordedDistanceMeters, 0)
+        self.assertEqual(tracking.trackingQualityStatus, "complete")
+
+    def test_legacy_trip_journey_returns_saved_route_points_without_fabricated_metadata(self):
+        started = timezone.now() - timedelta(days=45)
+        tracking = TrackingEntry.objects.create(
+            organization=self.organization,
+            employee=self.employee,
+            employeeId=self.employee.employeeId,
+            employeeName=self.employee.fullName,
+            role="Employee",
+            currentLocation="12.001, 77.001",
+            checkInTime=started,
+            checkOutTime=started + timedelta(hours=1),
+            trackingType="trip",
+            travelDistance=3.2,
+            status="completed",
+            date=get_business_date() - timedelta(days=45),
+            routePath=[
+                [12.0, 77.0],
+                {
+                    "latitude": 12.001,
+                    "longitude": 77.001,
+                    "timestamp": (started + timedelta(minutes=5)).isoformat(),
+                },
+            ],
+        )
+
+        response = self.client.get(
+            f"/api/ops/tracking-entries/{tracking.pk}/journey/?date={tracking.date.isoformat()}",
+            HTTP_X_CSRFTOKEN=self.csrf,
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["trackingType"], "trip")
+        self.assertEqual(response.data["distanceSource"], "legacy_recorded")
+        self.assertEqual(response.data["recordedDistanceMeters"], 3200)
+        self.assertEqual(len(response.data["observations"]), 2)
+        self.assertIsNone(response.data["observations"][0]["acquiredAt"])
+        self.assertEqual(response.data["observations"][0]["qualityStatus"], "unknown")
+        self.assertEqual(len(response.data["routeSegments"]), 1)
+
     def test_attendance_shift_serializes_latest_reliable_location(self):
         created, _ = self._check_in()
         self.assertEqual(created.status_code, 201, created.data)

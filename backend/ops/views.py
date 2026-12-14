@@ -7,7 +7,9 @@ from django.db import transaction
 from django.db.models import Q, Sum
 from django.conf import settings
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from datetime import date, datetime, timedelta
+import math
 import uuid
 from .models import (
     Meeting, TrackingEntry, EmployeeTask, Alert, AttendanceEntry,
@@ -24,6 +26,7 @@ from core.authorization import (
 from core.models import Employee
 from .ownership import employee_target, scope_alerts, scope_employee, scope_organization
 from .gps_policy import get_gps_policy
+from .tracking_quality import is_tracking_location_stale
 from core.permissions import IsAuthenticatedPrincipal, IsEmployeePrincipal
 
 
@@ -266,11 +269,12 @@ class TrackingEntryViewSet(SecuredOpsViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        queryset = _apply_date_filters(
-            queryset,
-            self.request.query_params,
-            get_business_date() - timedelta(days=30),
-        )
+        if self.action == "list":
+            queryset = _apply_date_filters(
+                queryset,
+                self.request.query_params,
+                get_business_date() - timedelta(days=30),
+            )
 
         employee_id = self.request.query_params.get('employeeId')
         if employee_id:
@@ -368,6 +372,164 @@ class TrackingEntryViewSet(SecuredOpsViewSet):
         if not scope_employee(ctx, TrackingEntry.objects.filter(pk=tracking.pk)).exists():
             raise PermissionDenied("This journey is outside your authorized scope.")
 
+        policy = get_gps_policy()
+        if tracking.trackingType != "attendance_shift":
+            legacy_observations = []
+            legacy_segments = []
+            current_segment = []
+            tracking_gaps = []
+            previous_timestamp = None
+            for index, raw_point in enumerate(tracking.routePath if isinstance(tracking.routePath, list) else []):
+                if isinstance(raw_point, dict):
+                    latitude = raw_point.get("lat", raw_point.get("latitude"))
+                    longitude = raw_point.get("lng", raw_point.get("longitude"))
+                    raw_timestamp = raw_point.get("timestamp") or raw_point.get("acquiredAt")
+                    accuracy = raw_point.get("accuracyMeters")
+                elif isinstance(raw_point, list) and len(raw_point) == 2:
+                    latitude, longitude = raw_point
+                    raw_timestamp = None
+                    accuracy = None
+                else:
+                    continue
+
+                if (
+                    isinstance(latitude, bool)
+                    or not isinstance(latitude, (int, float))
+                    or not math.isfinite(latitude)
+                    or latitude < -90
+                    or latitude > 90
+                    or isinstance(longitude, bool)
+                    or not isinstance(longitude, (int, float))
+                    or not math.isfinite(longitude)
+                    or longitude < -180
+                    or longitude > 180
+                ):
+                    continue
+
+                try:
+                    acquired_at = parse_datetime(raw_timestamp) if isinstance(raw_timestamp, str) else None
+                except ValueError:
+                    acquired_at = None
+                if acquired_at and timezone.is_naive(acquired_at):
+                    acquired_at = timezone.make_aware(acquired_at)
+                if acquired_at and previous_timestamp:
+                    duration_seconds = (acquired_at - previous_timestamp).total_seconds()
+                    if duration_seconds > policy["maximum_tracking_gap_seconds"]:
+                        if current_segment:
+                            legacy_segments.append(current_segment)
+                        current_segment = []
+                        tracking_gaps.append({
+                            "from": previous_timestamp.isoformat(),
+                            "to": acquired_at.isoformat(),
+                            "durationSeconds": int(duration_seconds),
+                        })
+                accuracy_value = (
+                    float(accuracy)
+                    if isinstance(accuracy, (int, float))
+                    and not isinstance(accuracy, bool)
+                    and math.isfinite(accuracy)
+                    and accuracy > 0
+                    else None
+                )
+                quality_status = (
+                    "unknown"
+                    if accuracy_value is None
+                    else "coarse"
+                    if accuracy_value > policy["reliable_route_accuracy_max_meters"]
+                    else "accepted"
+                )
+                point = {
+                    "lat": latitude,
+                    "lng": longitude,
+                    "timestamp": acquired_at.isoformat() if acquired_at else None,
+                    "accuracyMeters": accuracy_value,
+                    "clientPointId": str(raw_point.get("clientPointId", f"legacy-{index}"))
+                    if isinstance(raw_point, dict)
+                    else f"legacy-{index}",
+                }
+                current_segment.append(point)
+                legacy_observations.append({
+                    "clientPointId": point["clientPointId"],
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "accuracyMeters": accuracy_value,
+                    "acquiredAt": acquired_at.isoformat() if acquired_at else None,
+                    "receivedAt": raw_point.get("receivedAt") if isinstance(raw_point, dict) else None,
+                    "observationType": (
+                        raw_point.get("observationType", "legacy")
+                        if isinstance(raw_point, dict)
+                        else "legacy"
+                    ),
+                    "speedMetersPerSecond": (
+                        raw_point.get("speedMetersPerSecond")
+                        if isinstance(raw_point, dict)
+                        else None
+                    ),
+                    "qualityStatus": quality_status,
+                    "distanceIncluded": bool(
+                        raw_point.get("distanceIncluded", False)
+                        if isinstance(raw_point, dict)
+                        else False
+                    ),
+                    "exclusionReason": (
+                        raw_point.get("exclusionReason") if isinstance(raw_point, dict) else None
+                    ),
+                })
+                if acquired_at:
+                    previous_timestamp = acquired_at
+            if current_segment:
+                legacy_segments.append(current_segment)
+
+            legacy_distance = tracking.recordedDistanceMeters
+            if legacy_distance <= 0 and tracking.travelDistance > 0:
+                legacy_distance = tracking.travelDistance * 1000
+            return Response({
+                "trackingId": tracking.pk,
+                "trackingType": tracking.trackingType,
+                "purpose": tracking.purpose,
+                "attendanceEntryId": tracking.attendanceEntry_id,
+                "employee": {
+                    "id": str(tracking.employee_id),
+                    "employeeId": tracking.employeeId,
+                    "name": tracking.employeeName,
+                },
+                "checkIn": {
+                    "time": tracking.checkInTime.isoformat(),
+                    "latitude": None,
+                    "longitude": None,
+                    "accuracyMeters": tracking.checkInLocationAccuracyMeters,
+                    "timestamp": tracking.checkInLocationTimestamp.isoformat()
+                    if tracking.checkInLocationTimestamp else None,
+                    "photo": tracking.checkInPhoto,
+                },
+                "checkOut": {
+                    "time": tracking.checkOutTime.isoformat() if tracking.checkOutTime else None,
+                    "latitude": None,
+                    "longitude": None,
+                    "accuracyMeters": tracking.checkOutLocationAccuracyMeters,
+                    "timestamp": tracking.checkOutLocationTimestamp.isoformat()
+                    if tracking.checkOutLocationTimestamp else None,
+                    "photo": tracking.checkOutPhoto,
+                },
+                "workingDurationSeconds": (
+                    max(0, int((tracking.checkOutTime - tracking.checkInTime).total_seconds()))
+                    if tracking.checkOutTime else None
+                ),
+                "recordedDistanceMeters": legacy_distance,
+                "travelDistance": legacy_distance / 1000,
+                "distanceSource": "legacy_recorded",
+                "trackingQualityStatus": "legacy_unverified",
+                "acceptedPointCount": sum(
+                    point["qualityStatus"] == "accepted" for point in legacy_observations
+                ),
+                "excludedPointCount": sum(
+                    point["qualityStatus"] == "coarse" for point in legacy_observations
+                ),
+                "routeSegments": legacy_segments,
+                "trackingGaps": tracking_gaps,
+                "observations": legacy_observations,
+            })
+
         points = list(
             TrackingPoint.objects.filter(trackingEntry=tracking)
             .order_by("acquiredAt", "clientPointId")
@@ -375,7 +537,6 @@ class TrackingEntryViewSet(SecuredOpsViewSet):
         route_segments = []
         current_segment = []
         previous = None
-        policy = get_gps_policy()
         reliable_max = policy["reliable_route_accuracy_max_meters"]
         for point in points:
             reliable = (
@@ -422,6 +583,17 @@ class TrackingEntryViewSet(SecuredOpsViewSet):
                     "to": following.acquiredAt.isoformat(),
                     "durationSeconds": int(duration_seconds),
                 })
+        active_tracking_gap = None
+        if tracking.checkOutTime is None and reliable_points:
+            latest_reliable = reliable_points[-1]
+            duration_seconds = (timezone.now() - latest_reliable.acquiredAt).total_seconds()
+            if duration_seconds > policy["maximum_tracking_gap_seconds"]:
+                active_tracking_gap = {
+                    "from": latest_reliable.acquiredAt.isoformat(),
+                    "to": None,
+                    "durationSeconds": int(duration_seconds),
+                    "ongoing": True,
+                }
 
         observations = [
             {
@@ -474,11 +646,17 @@ class TrackingEntryViewSet(SecuredOpsViewSet):
             ),
             "recordedDistanceMeters": tracking.recordedDistanceMeters,
             "travelDistance": tracking.travelDistance,
-            "trackingQualityStatus": tracking.trackingQualityStatus,
+            "distanceSource": "gps_trace",
+            "trackingQualityStatus": (
+                "interrupted"
+                if is_tracking_location_stale(tracking)
+                else tracking.trackingQualityStatus
+            ),
             "acceptedPointCount": tracking.acceptedPointCount,
             "excludedPointCount": tracking.excludedPointCount,
             "routeSegments": route_segments,
             "trackingGaps": tracking_gaps,
+            "activeTrackingGap": active_tracking_gap,
             "observations": observations,
         })
 

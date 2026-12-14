@@ -348,7 +348,7 @@ export function AttendanceWidget() {
           accountId: userId,
           organizationId,
           shiftId: activeShift.tracking!.id,
-        }, policy);
+        }, policy, activeShift.tracking!.lastLocationAcquiredAt);
       } catch (error) {
         setTrackingStatus(previous => ({
           ...previous,
